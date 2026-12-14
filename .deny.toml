@@ -1,0 +1,46 @@
+# cargo deny check: known vulnerabilities, licences, banned crates, and where crates may come from (as in the coin).
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = [
+    "MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib",  # the coin's list, less CC0, which no crate here uses
+    "BSD-2-Clause",  # arrayref, under tiny-skia, the software renderer
+    "BSL-1.0",  # clipboard-win and error-code, Windows' clipboard
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+skip = [  # the toolkit's own doubles, which only its authors can unify; any new one is still refused
+    { crate = "bitflags@1.3.2", reason = "two versions in iced 0.14's own tree" },
+    { crate = "calloop@0.13.0", reason = "two versions in iced 0.14's own tree" },
+    { crate = "calloop-wayland-source@0.3.0", reason = "two versions in iced 0.14's own tree" },
+    { crate = "font-types@0.10.1", reason = "two versions in iced 0.14's own tree" },
+    { crate = "jni-sys@0.3.1", reason = "two versions in iced 0.14's own tree" },
+    { crate = "kurbo@0.10.4", reason = "two versions in iced 0.14's own tree" },
+    { crate = "linux-raw-sys@0.4.15", reason = "two versions in iced 0.14's own tree" },
+    { crate = "miniz_oxide@0.8.9", reason = "two versions in iced 0.14's own tree" },
+    { crate = "objc2@0.5.3", reason = "two versions in iced 0.14's own tree" },
+    { crate = "objc2-foundation@0.2.2", reason = "two versions in iced 0.14's own tree" },
+    { crate = "read-fonts@0.35.0", reason = "two versions in iced 0.14's own tree" },
+    { crate = "redox_syscall@0.4.1", reason = "two versions in iced 0.14's own tree" },
+    { crate = "redox_syscall@0.5.18", reason = "two versions in iced 0.14's own tree" },
+    { crate = "roxmltree@0.20.0", reason = "two versions in iced 0.14's own tree" },
+    { crate = "rustc-hash@1.1.0", reason = "two versions in iced 0.14's own tree" },
+    { crate = "rustix@0.38.44", reason = "two versions in iced 0.14's own tree" },
+    { crate = "skrifa@0.37.0", reason = "two versions in iced 0.14's own tree" },
+    { crate = "smithay-client-toolkit@0.19.2", reason = "two versions in iced 0.14's own tree" },
+    { crate = "syn@2.0.119", reason = "two versions in iced 0.14's own tree" },
+    { crate = "thiserror@1.0.69", reason = "two versions in iced 0.14's own tree" },
+    { crate = "thiserror-impl@1.0.69", reason = "two versions in iced 0.14's own tree" },
+    { crate = "windows-link@0.2.1", reason = "two versions in iced 0.14's own tree" },
+    { crate = "windows-sys@0.52.0", reason = "two versions in iced 0.14's own tree" },
+    { crate = "windows-sys@0.59.0", reason = "two versions in iced 0.14's own tree" },
+    { crate = "windows-sys@0.61.2", reason = "two versions in iced 0.14's own tree" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
