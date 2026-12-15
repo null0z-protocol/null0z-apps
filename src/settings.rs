@@ -72,6 +72,12 @@ pub fn way<'a>(chosen: bool, name: String, pressed: Message) -> Element<'a, Mess
     button(text(name)).style(style::seg(chosen)).padding([7, 18]).on_press(pressed).into()
 }
 
+/// One of a few ways that share the width of a card between them.
+fn part<'a>(chosen: bool, name: String, pressed: Message) -> Element<'a, Message> {
+    let name = text(name).width(Length::Fill).align_x(Alignment::Center).wrapping(text::Wrapping::None);
+    button(name).style(style::seg(chosen)).padding([7, 4]).width(Length::Fill).on_press(pressed).into()
+}
+
 /// A rule across a card.
 pub fn rule<'a>() -> Element<'a, Message> {
     container(space()).width(Length::Fill).height(1).style(style::block(style::LINE, 0.0)).into()
@@ -81,13 +87,18 @@ impl App {
     /// Settings: whether this computer runs a node and where the wallet reads the chain; the network, the folder
     /// and how long the wallet stays open.
     pub fn settings(&self) -> Element<'_, Message> {
-        let runs = self.node.0.is_some();
-        let switch = toggler(runs)
+        let (runs, stopping) = (self.runs(), self.stopping.is_some());
+        let switch = toggler(runs && !stopping)
             .size(22)
             .style(style::switch)
-            .on_toggle(|on| if on { Message::Asking(true) } else { Message::Stop });
+            .on_toggle_maybe((!stopping).then_some(|on| if on { Message::Asking(true) } else { Message::Stop }));
         // This computer's only once the service reads from it: started beside it, or turned to it since.
         let own = self.service.as_ref().is_some_and(|service| service.reads_own(self.port()));
+        let state = match (stopping, runs) {
+            (true, _) => "settings.run.stopping",
+            (_, true) => "settings.run.on",
+            _ => "settings.run.off",
+        };
         let reads = if runs && own {
             "settings.reads.own"
         } else if self.folder.join("store").with_extension("relays").exists() {
@@ -98,7 +109,7 @@ impl App {
         let computer = column![
             cap("settings.computer"),
             row![text(word("settings.run")).color(style::HEAD).width(Length::Fill), switch].align_y(Alignment::Center),
-            note(word(if runs { "settings.run.on" } else { "settings.run.off" })),
+            note(word(state)),
             rule(),
             text(word("settings.reads")).color(style::HEAD),
             note(word(reads)),
@@ -134,7 +145,7 @@ impl App {
         ]
         .spacing(14);
         let minutes = |idle: u64| said("settings.min", &[("n", &idle.to_string())]);
-        let idle = |idle: u64| way(self.kept.idle == idle, minutes(idle), Message::IdleFor(idle));
+        let idle = |idle: u64| part(self.kept.idle == idle, minutes(idle), Message::IdleFor(idle));
         let lock = container(row![idle(2), idle(5), idle(10)]).style(style::track).padding(3);
         let change = button(text(word("settings.pass.change")).size(14))
             .style(style::inside)
@@ -149,13 +160,9 @@ impl App {
         let wallet = column![cap("settings.wallet")]
             .push(self.can("change-passphrase").then_some(passphrase))
             .push(self.can("change-passphrase").then(rule))
-            .push(
-                row![
-                    text(word("settings.lock")).color(style::HEAD).wrapping(text::Wrapping::None).width(Length::Fill),
-                    lock
-                ]
-                .align_y(Alignment::Center),
-            )
+            // On a line of its own: beside the three ways there is no room for it in a narrow window.
+            .push(text(word("settings.lock")).color(style::HEAD))
+            .push(lock)
             .spacing(14);
         let card = |inside| container(inside).style(style::card).padding(24).width(Length::Fill);
         row![

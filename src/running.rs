@@ -59,7 +59,7 @@ fn chart<'a>(rates: &[u64]) -> Svg<'a> {
 
 impl App {
     /// Run a node while none runs: what one is, the switch that starts it, and what it needs.
-    pub fn run_off<'a>() -> Element<'a, Message> {
+    pub fn run_off(&self) -> Element<'_, Message> {
         let reward = format!("{} {}", wallet::coins(node::REWARD), word("unit.nlz"));
         let switch = toggler(false).size(22).style(style::switch).on_toggle(|_| Message::Asking(true));
         let point = |drawn: &'static str, title: &'static str, line: String| {
@@ -78,7 +78,11 @@ impl App {
             row![
                 column![
                     text(word("run.is_off")).size(17).font(style::BOLD).color(style::HEAD),
-                    note(word("run.is_off.text"))
+                    if self.died {
+                        text(word("run.died")).size(13).color(style::WARN).into()
+                    } else {
+                        note(word("run.is_off.text"))
+                    }
                 ]
                 .spacing(4)
                 .width(Length::Fill),
@@ -268,18 +272,25 @@ impl App {
     fn node_run(&self) -> Column<'_, Message> {
         let since =
             self.node.2.since.as_ref().map(|time| text(said("node.running", &[("time", time)])).color(style::HEAD));
-        let stop =
-            button(row![icon("stop", 18.0, style::INK), text(word("node.stop"))].spacing(8).align_y(Alignment::Center))
-                .style(style::inside)
-                .padding([9, 18])
-                .on_press(Message::Stop);
+        let stopping = self.stopping.is_some();
+        let name = text(word(if stopping { "node.stopping" } else { "node.stop" }));
+        let stop = button(row![icon("stop", 18.0, style::INK), name].spacing(8).align_y(Alignment::Center))
+            .style(style::inside)
+            .padding([9, 18])
+            .on_press_maybe((!stopping).then_some(Message::Stop));
         let moved = self.moved.map(|(asked, port)| {
             note(&said("node.moved", &[("asked", &asked.to_string()), ("port", &port.to_string())]))
         });
         // The port the node took, which is the next free one where the asked one was held.
         let port =
             text(said("node.port", &[("port", &self.port().to_string())])).font(style::MONO).size(12).color(style::DIM);
-        column![].push(since).push(port).push(stop).push(note(word("node.stop.note"))).push(moved).spacing(14)
+        column![]
+            .push(since)
+            .push(port)
+            .push(stop)
+            .push(note(word(if stopping { "node.stopping.note" } else { "node.stop.note" })))
+            .push(moved)
+            .spacing(14)
     }
 
     /// Node, while one runs: how far it is, its figures, the latest blocks, and the button that stops it.

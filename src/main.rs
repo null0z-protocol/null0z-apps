@@ -44,7 +44,7 @@ fn main() -> iced::Result {
         .window(iced::window::Settings {
             size: iced::Size::new(1040.0, 720.0),
             // The first-run pages keep their buttons at the foot without scrolling down to here.
-            min_size: Some(iced::Size::new(880.0, 640.0)),
+            min_size: Some(iced::Size::new(1040.0, 640.0)),
             icon: iced::window::icon::from_rgba(MARK.to_vec(), 64, 64).ok(),
             // Closing hides the window in the notification area where there is one (`App::close`).
             exit_on_close_request: false,
@@ -160,6 +160,14 @@ impl Payment {
     }
 }
 
+/// What follows once a node told to stop has ended: nothing more, the node started again, or the app's own end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    Off,
+    Again,
+    Quit,
+}
+
 /// What the person did, or what a program answered.
 #[derive(Clone, Debug)]
 enum Message {
@@ -187,6 +195,8 @@ enum Message {
     MoveNow,
     /// Move now is done, or refused.
     MovedNow(Result<(), Refusal>),
+    /// The wallet's first public address.
+    Own(String),
     /// The private address and the public one.
     Addresses((String, String)),
     /// The service refused a read.
@@ -262,6 +272,8 @@ enum Message {
     Ready(Result<(), String>),
     /// Stop the node.
     Stop,
+    /// The node told to stop has ended.
+    Ended,
     /// The window's close button.
     Close(iced::window::Id),
     /// What was asked from outside the window (the icon, a second start), or `None` once nothing can ask.
@@ -332,6 +344,9 @@ struct App {
     later: Option<(String, String, u64)>,
     /// The private address and the public one, once read, and the public one as a QR code.
     addresses: Option<(String, String, Option<qr_code::Data>)>,
+    /// The wallet's first public address, once read: where a move to the public balance pays, by which Activity knows
+    /// it for one.
+    own: Option<String>,
     /// The address Receive shows.
     asked: Asked,
     /// The payment last reviewed, and the seconds it has been proving.
@@ -349,6 +364,12 @@ struct App {
     touched: std::time::Instant,
     /// The node this app started, whether Run a node mines, and what its log says.
     node: (Option<std::process::Child>, bool, node::Seen),
+    /// What follows once the node, told to stop, has ended: it saves its chain first, on a thread of its own.
+    stopping: Option<After>,
+    /// How many threads are ending what the app started: it exits once all have, so none of it outlives the app.
+    ending: usize,
+    /// Whether the node ended by itself, until one is started again.
+    died: bool,
     /// The port the node was given and the one it listens on, when that one was taken.
     moved: Option<(u16, u16)>,
     /// Activity's lines once read, which of them show, and the one opened.
@@ -438,6 +459,7 @@ impl App {
             older: None,
             later: None,
             addresses: None,
+            own: None,
             payment: (Payment::default(), 0),
             paid: None,
             priced: None,
@@ -449,6 +471,9 @@ impl App {
             from: Screen::Send,
             activity: (Vec::new(), Shown::All, None),
             node: (None, true, node::Seen::default()),
+            stopping: None,
+            ending: 0,
+            died: false,
             moved: None,
             touched: std::time::Instant::now(),
             private: Private::default(),
@@ -498,24 +523,52 @@ impl App {
         })
     }
 
-    /// Stops the node and NLZ Router as closing did before, and ends the app.
+    /// Ends the wallet's service, the node and NLZ Router, then the app: on a thread, the window saying so
+    /// meanwhile, since a node may take long to save its chain.
     fn quit(&mut self) -> Task<Message> {
-        self.end();
-        iced::exit()
+        self.stopping = Some(After::Quit);
+        self.ending += 1;
+        self.clear();
+        self.words = Secret::default();
+        let (service, node, router) = (self.service.take(), self.node.0.take(), self.private.child.take());
+        Task::perform(off(move || end(service, node, router)), |()| Message::Ended)
     }
 
-    /// A node the app started stops with it, saving its chain where it can (`node::end`), and so does NLZ Router;
-    /// `run` still says the node was on, so the next run starts it again.
-    fn end(&mut self) {
-        // The wallet's service first: no wallet stays open behind an app that has quit.
-        if let Some(service) = self.service.take() {
-            service.stop();
+    /// The node told to stop, if one runs, and what follows once it has.
+    fn halt(&mut self, after: After) -> Task<Message> {
+        let Some(node) = self.node.0.take() else { return Task::none() };
+        self.stopping = Some(after);
+        self.ending += 1;
+        Task::perform(off(move || end(None, Some(node), None)), |()| Message::Ended)
+    }
+
+    /// What one thread was ending has ended.
+    fn ended(&mut self) -> Task<Message> {
+        self.ending = self.ending.saturating_sub(1);
+        if self.ending > 0 {
+            return Task::none();
         }
-        if let Some(mut child) = self.node.0.take() {
-            node::end(&mut child);
+        // The window says it is stopping until it closes.
+        if self.stopping == Some(After::Quit) {
+            return iced::exit();
         }
-        if let Some((mut child, _)) = self.private.child.take() {
-            let _ = child.kill().and_then(|()| child.wait());
+        match self.stopping.take() {
+            Some(After::Again) => self.ready(),
+            _ => Task::none(),
+        }
+    }
+
+    /// Whether this computer runs a node, one that is stopping included.
+    const fn runs(&self) -> bool {
+        self.node.0.is_some() || self.stopping.is_some()
+    }
+
+    /// The wallet goes back to the network's nodes, and may turn to this computer's again if one runs again.
+    fn turn_back(&mut self) {
+        self.turned = None;
+        let calls = self.can("use-node");
+        if let Some(service) = self.service.clone().filter(|_| calls) {
+            std::thread::spawn(move || wallet::leave_node(&service));
         }
     }
 
@@ -525,6 +578,7 @@ impl App {
             message,
             Message::Tick
                 | Message::Watch
+                | Message::Ended
                 | Message::Idle
                 | Message::Price(_)
                 | Message::Calls(_)
@@ -536,6 +590,7 @@ impl App {
                 | Message::Renewed
                 | Message::MovedNow(_)
                 | Message::Addresses(_)
+                | Message::Own(_)
                 | Message::Listed(_)
                 | Message::Refused(_)
                 | Message::Event(..)
@@ -599,12 +654,18 @@ impl App {
                 self.clear();
                 self.screen = Screen::Passphrase;
             }
+            // Quit came while the wallet was opening: it ends too, and nothing is paid or started.
+            Message::Opened(Ok(service)) if self.stopping == Some(After::Quit) => {
+                self.service = Some(service);
+                return self.quit();
+            }
             Message::Opened(Ok(service)) => return self.opened_with(service),
             Message::Go(screen) => return self.go(screen),
             Message::Balance(balances) => self.balance(balances),
             Message::Renewed => return self.balance_again(),
             Message::MoveNow => return self.move_now(),
             Message::MovedNow(moved) => return self.moved_now(moved),
+            Message::Own(public) => self.own = Some(public),
             Message::Addresses((private, public)) => {
                 let code = qr_code::Data::new(&public).ok();
                 self.addresses = Some((private, public, code));
@@ -630,13 +691,13 @@ impl App {
             Message::Show(shown) => self.activity = (std::mem::take(&mut self.activity.0), shown, None),
             Message::Pick(at) => self.activity.2 = Some(at),
             Message::Direct if self.screen == Screen::Failed => return self.pay(true),
-            Message::Ready(Ok(())) if self.node.0.is_none() => return self.begin(),
+            Message::Ready(Ok(())) if !self.runs() => return self.begin(),
+            Message::Ended => return self.ended(),
             Message::Close(window) => return self.close(window),
             Message::Tray(Some(tray::Asked::Open)) => return Task::batch([Self::show(), self.tray_asks()]),
             Message::Tray(Some(tray::Asked::Quit)) => return self.quit(),
             Message::Watch if self.node.0.is_some() => {
-                self.node.2 = node::seen(&node::tail(&self.folder));
-                self.turn();
+                self.watch_node();
                 return watch();
             }
             Message::Watch => self.watched = false,
@@ -677,7 +738,7 @@ impl App {
     fn begin(&mut self) -> Task<Message> {
         match node::start(&self.folder, self.node.1) {
             Ok((child, port)) => {
-                self.node.0 = Some(child);
+                (self.node.0, self.died) = (Some(child), false);
                 let asked = node::port(&self.folder);
                 self.moved = (port != asked).then_some((asked, port));
                 // One reading of the log at a time, however often the node is started again.
@@ -700,13 +761,13 @@ impl App {
                 return Some(self.ready());
             }
             Message::Stop => {
-                if let Some(mut child) = self.node.0.take() {
-                    self.error = node::stop(&self.folder, &mut child).err();
-                }
+                self.error = node::off(&self.folder).err();
+                self.turn_back();
                 // Mining is a screen of a node that runs.
                 if self.screen == Screen::Mining {
                     self.screen = Screen::Node;
                 }
+                return Some(self.halt(After::Off));
             }
             Message::Asking(asking) => self.asking = asking,
             Message::Mining(mine) => {
@@ -787,14 +848,10 @@ impl App {
 
     /// The node started again with the choices as they now are, if one runs: it reads them only as it starts.
     fn again(&mut self) -> Task<Message> {
-        match self.node.0.take() {
-            Some(mut child) => {
-                self.error = node::stop(&self.folder, &mut child).err();
-                self.node.2 = node::Seen::default();
-                self.ready()
-            }
-            None => Task::none(),
+        if self.node.0.is_some() {
+            self.node.2 = node::Seen::default();
         }
+        self.halt(After::Again)
     }
 
     /// The choices written to the folder, and a node that mines started again with them.
@@ -835,6 +892,20 @@ impl App {
         self.moved.map_or_else(|| node::port(&self.folder), |(_, port)| port)
     }
 
+    /// What the node's log says now, and whether the node still runs: one that ended by itself is not shown as on.
+    fn watch_node(&mut self) {
+        self.node.2 = node::seen(&node::tail(&self.folder));
+        if self.node.0.as_mut().is_some_and(|node| !matches!(node.try_wait(), Ok(None))) {
+            (self.node.0, self.died) = (None, true);
+            self.turn_back();
+            if self.screen == Screen::Mining {
+                self.screen = Screen::Node;
+            }
+            return;
+        }
+        self.turn();
+    }
+
     /// Has the wallet read from this computer's node once that has caught up with the chain the wallet reads.
     fn turn(&mut self) {
         let (Some(service), Chain::Read(height), Some(own)) = (&self.service, self.chain, self.node.2.height) else {
@@ -855,7 +926,7 @@ impl App {
         (self.before, self.asking, self.revealed) = (None, false, false);
         (self.forgot, self.changing, self.request) = (false, (false, false), None);
         (self.balances, self.failure, self.mining, self.chain) = (None, None, None, Chain::Reading(None));
-        self.later = None;
+        (self.later, self.addresses, self.own) = (None, None, None);
         self.screen = Screen::Locked;
         self.clear();
         let Some(service) = self.service.clone() else { return Task::none() };
@@ -949,19 +1020,7 @@ impl App {
                     None => self.screen = Screen::Passphrase,
                 }
             }
-            Screen::Restore => {
-                // The first box that holds no word a wallet uses, an empty one too.
-                if let Some(wrong) = typed.iter().position(|word| !known(&word.0)) {
-                    self.error = Some(said("first.restore.wrong", &[("n", &(wrong + 1).to_string())]));
-                    return Task::none();
-                }
-                let words = Secret(typed.iter().map(|word| word.0.as_str()).collect::<Vec<_>>().join(" "));
-                self.words = words.clone();
-                self.busy = Some(self.screen);
-                return Task::perform(off(move || wallet::run(&["address", "0"], Some(&words)).map(drop)), |checked| {
-                    Message::Done(checked.map_err(|_| word("first.restore.no_wallet").to_owned()))
-                });
-            }
+            Screen::Restore => return self.restoring(&typed),
             Screen::Passphrase => {
                 if self.fields[0].0.chars().count() < LEAST {
                     self.error = Some(said("first.pass.short", &[("least", &LEAST.to_string())]));
@@ -981,7 +1040,7 @@ impl App {
                             }
                             let service = match kept {
                                 Some(kept) => kept,
-                                None => Arc::new(Service::start(&folder)?),
+                                None => Arc::new(Service::start(&folder, None)?),
                             };
                             let fields = [("words", wallet::Value::Text(&words.0)), pass(&passphrase)];
                             service.ask("restore", &fields).map_err(|refusal| match refusal.code.as_str() {
@@ -1000,12 +1059,17 @@ impl App {
                 self.busy = Some(self.screen);
                 // The service is kept while its node answers; else a new one follows the next node that does.
                 let (folder, kept, passphrase) = (self.folder.clone(), self.service.clone(), self.fields[0].clone());
+                // This computer's node is read first only where the wallet had turned to it: one still fetching the
+                // chain is turned to once it has it (`turn`).
+                let port = self.port();
+                let turned = self.node.0.is_some() && kept.as_ref().is_some_and(|kept| kept.reads_own(port));
+                let own = turned.then_some(port);
                 return Task::perform(
                     off(move || {
-                        let service = match kept.filter(|kept| wallet::node_at(&folder).as_ref() == Some(&kept.nodes()))
-                        {
+                        let nodes = wallet::node_at(&folder, own);
+                        let service = match kept.filter(|kept| nodes.as_ref() == Some(&kept.nodes())) {
                             Some(kept) => kept,
-                            None => Arc::new(Service::start(&folder)?),
+                            None => Arc::new(Service::start(&folder, own)?),
                         };
                         service.ask("unlock", &[pass(&passphrase)]).map_err(|refusal| match refusal.code.as_str() {
                             "passphrase" => word("locked.wrong").to_owned(),
@@ -1022,6 +1086,32 @@ impl App {
             self.clear();
         }
         Task::none()
+    }
+
+    /// The 24 words checked, and kept for the passphrase that will seal them.
+    fn restoring(&mut self, typed: &[Secret]) -> Task<Message> {
+        // The first box that holds no word a wallet uses, an empty one too.
+        if let Some(wrong) = typed.iter().position(|word| !known(&word.0)) {
+            self.error = Some(said("first.restore.wrong", &[("n", &(wrong + 1).to_string())]));
+            return Task::none();
+        }
+        let words = Secret(typed.iter().map(|word| word.0.as_str()).collect::<Vec<_>>().join(" "));
+        self.words = words.clone();
+        self.busy = Some(self.screen);
+        // A passphrase forgotten: another wallet's words are refused here, before a new passphrase is chosen
+        // for them, where the wallet program can say so.
+        let of = (self.forgot && self.can("words-match")).then(|| (self.folder.clone(), self.service.clone()));
+        let check = move || {
+            let made = wallet::run(&["address", "0"], Some(&words)).map(drop);
+            made.map_err(|_| word("first.restore.no_wallet").to_owned())?;
+            match of {
+                Some((folder, kept)) if wallet::others(&folder, kept.as_deref(), &words) => {
+                    Err(word("locked.forgot.other").to_owned())
+                }
+                _ => Ok(()),
+            }
+        };
+        Task::perform(off(check), Message::Done)
     }
 
     /// Changes the passphrase to the one typed twice in the dialog, if the one typed first is the wallet's.
@@ -1179,14 +1269,17 @@ impl App {
         let private = &mut self.private;
         match said {
             router::Said::Proxy(proxy) => private.proxy = Some(proxy),
-            router::Said::Exit(exit) => private.exit = Some(exit),
+            // Connected. Where it opens a browser it does not say where its proxy listens: where it was started to.
+            router::Said::Exit(exit) => {
+                (private.exit, private.proxy) = (Some(exit), Some(router::PROXY.to_owned()));
+            }
             router::Said::Browser(Ok(_)) => {}
             router::Said::Browser(Err(why)) => private.no_browser = Some(why),
             router::Said::Ended => {
                 if let Some((mut child, _)) = private.child.take() {
                     let _ = child.kill().and_then(|()| child.wait());
                 }
-                (private.proxy, private.stuck) = (None, true);
+                (private.proxy, private.exit, private.stuck) = (None, None, true);
                 return Task::none();
             }
         }
@@ -1228,11 +1321,6 @@ impl App {
             self.clear();
         }
         (self.request, self.changing) = (None, (false, false));
-        // A move pays the wallet's own public address, by which Activity knows it for one, not the newest, which
-        // Receive may have left here.
-        if screen == Screen::Move {
-            self.addresses = None;
-        }
         if matches!(screen, Screen::Node | Screen::Mining) {
             self.node.2 = node::seen(&node::tail(&self.folder));
         }
@@ -1252,7 +1340,7 @@ impl App {
         };
         let balance = || read(|service| wallet::balances(service).map(Message::Balance));
         let newest = || read(|service| wallet::newest(service).map(Message::Addresses));
-        let first = || read(|service| wallet::first(service).map(Message::Addresses));
+        let first = || read(|service| wallet::first(service).map(|(_, public)| Message::Own(public)));
         let activity = || {
             read(|service| {
                 let (_, home) = wallet::first(service)?;
@@ -1281,12 +1369,24 @@ impl App {
         let shield = self.screen == Screen::Move && self.shielding;
         let (to, memo) = match self.screen {
             Screen::Move if shield => (String::new(), String::new()),
-            Screen::Move => (self.addresses.as_ref()?.1.clone(), String::new()),
+            Screen::Move => (self.own.clone()?, String::new()),
             _ => (self.fields[0].0.trim().to_owned(), self.fields[2].0.clone()),
         };
         let public = shield || self.pays_publicly(&to);
         let fits = self.available().is_none_or(|have| amount.checked_add(wallet::FEE).is_some_and(|due| due <= have));
         ((shield || !to.is_empty()) && fits).then_some(Payment { to, amount, memo, public })
+    }
+
+    /// Why the form makes no payment: the wallet, still busy, has not said where a move pays, a field is empty, or
+    /// what is marked is wrong.
+    fn missing(&self) -> &'static str {
+        if self.screen == Screen::Move && !self.shielding && self.own.is_none() {
+            "send.review.busy"
+        } else if self.fields[1].0.is_empty() || self.screen == Screen::Send && self.fields[0].0.trim().is_empty() {
+            "send.review.fill"
+        } else {
+            "send.review.fix"
+        }
     }
 
     /// The most fee the payment in the form can cost before the wallet names it: less when the public coins pay.
@@ -1474,6 +1574,10 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        if self.stopping == Some(After::Quit) {
+            let said = text(word("node.stopping")).size(17).color(style::HEAD);
+            return center(column![icon::mark(56.0), said].spacing(24).align_x(Alignment::Center)).into();
+        }
         match self.screen {
             Screen::Home
             | Screen::Receive
@@ -1608,14 +1712,16 @@ impl App {
             .error
             .clone()
             .map(|error| row![icon("x", 16.0, style::WARN), text(error).size(13).color(style::WARN)].spacing(8));
+        // Help's topic scrolls by itself. The other pages scroll where the window is too low for them, and keep the
+        // error and the buttons at the foot whole.
+        let body =
+            if self.screen == Screen::Help { body } else { scrollable(body).spacing(10).height(Length::Fill).into() };
         let page = column![]
             .push((step > 0).then_some(steps))
             .push(text(title).size(32).font(style::BOLD).color(style::HEAD))
             .push((self.screen != Screen::Help).then_some(lead))
             .push(body)
             .push(error)
-            // Help's topic fills the page and scrolls; the other pages keep their buttons at the foot.
-            .push((self.screen != Screen::Help).then(|| space().height(Length::Fill)))
             .push((self.screen != Screen::Help).then_some(next))
             .spacing(20)
             .max_width(if self.screen == Screen::Help { 920.0 } else { 656.0 });
@@ -1704,8 +1810,7 @@ impl App {
                 .on_press(Message::Suggested(at, word))
                 .into()
         });
-        // The row keeps its height while empty, so the page does not jump as words are typed.
-        column![grid, Row::with_children(offered).spacing(8).height(34)].spacing(14).into()
+        column![grid, Row::with_children(offered).spacing(8)].spacing(14).into()
     }
 
     /// The passphrase chosen and typed again, how strong it is, and where the wallet's files are kept.
@@ -1779,9 +1884,9 @@ impl App {
             group("nav.group.node"),
         ]
         // Mining and Node are screens of a node that runs; until one does, Run a node.
-        .push(self.node.0.is_some().then(|| entry(Screen::Mining, "nav.mining", "pick")))
-        .push(self.node.0.is_some().then(|| entry(Screen::Node, "nav.node", "node")))
-        .push(self.node.0.is_none().then(|| entry(Screen::Node, "nav.run", "power")))
+        .push(self.runs().then(|| entry(Screen::Mining, "nav.mining", "pick")))
+        .push(self.runs().then(|| entry(Screen::Node, "nav.node", "node")))
+        .push((!self.runs()).then(|| entry(Screen::Node, "nav.run", "power")))
         .push(space().height(Length::Fill))
         .push(container(space()).width(Length::Fill).height(1).style(style::fill(style::LINE)))
         .push(state)
@@ -1795,7 +1900,7 @@ impl App {
             Screen::Receive => "nav.receive",
             Screen::Move => "move.title",
             Screen::Activity => "nav.activity",
-            Screen::Node if self.node.0.is_some() => "nav.node",
+            Screen::Node if self.runs() => "nav.node",
             Screen::Node => "nav.run",
             Screen::Network => "nav.network",
             Screen::Mining => "nav.mining",
@@ -1817,8 +1922,8 @@ impl App {
             Screen::Send => self.send(),
             Screen::Move => self.moving(),
             Screen::Activity => self.listed(),
-            Screen::Node if self.node.0.is_some() => self.node_on(),
-            Screen::Node => Self::run_off(),
+            Screen::Node if self.runs() => self.node_on(),
+            Screen::Node => self.run_off(),
             Screen::Mining => self.mining(),
             Screen::Settings => self.settings(),
             Screen::Help => self.help(true),
@@ -1827,7 +1932,8 @@ impl App {
             _ => self.home(),
         };
         let failed = self.screen == Screen::Failed;
-        let error = self.error.clone().filter(|_| !failed).map(|error| text(error).color(style::WARN));
+        let error =
+            self.error.clone().filter(|_| !failed && !self.changing.0).map(|error| text(error).color(style::WARN));
         let screen = column![head, column![screen].push(error).spacing(24)].max_width(1080);
         let whole = row![
             container(side).style(style::side).width(232).height(Length::Fill),
@@ -1964,7 +2070,7 @@ impl App {
                 .on_press_maybe(self.sendable(payment.is_some()).then_some(Message::Next)),
         )
         .push(refused.map(|refused| text(refused.to_owned()).size(13).color(style::WARN)))
-        .push(payment.is_none().then(|| note(word("send.review.fix"))))
+        .push(payment.is_none().then(|| note(word(self.missing()))))
         .spacing(14);
         column![
             row![
@@ -2192,7 +2298,7 @@ impl App {
                 .on_press_maybe(self.sendable(payment.is_some()).then_some(Message::Next)),
         )
         .push(refused.map(|refused| text(refused.to_owned()).size(13).color(style::WARN)))
-        .push(payment.is_none().then(|| note(word("send.review.fix"))))
+        .push(payment.is_none().then(|| note(word(self.missing()))))
         .push(self.move_now_button())
         .spacing(14);
         column![
@@ -2310,14 +2416,14 @@ impl App {
         let (title, lead) = match (&private.proxy, private.stuck) {
             (Some(_), _) => ("network.is_on", "network.is_on.text"),
             (None, true) => ("network.stuck", "network.stuck.text"),
+            (None, false) if private.child.is_some() => ("network.connecting", "network.connecting.text"),
             (None, false) => ("network.is_off", "network.is_off.text"),
         };
         // Once on, the browser is open: the router opens one as it connects.
-        let open = private.proxy.is_none().then(|| {
+        let open = (private.proxy.is_none() && private.child.is_none()).then(|| {
             let name = if private.stuck { "network.stuck.again" } else { "network.open" };
-            let ready = private.child.is_none().then_some(Message::Private);
             column![
-                button(text(word(name))).style(style::act).padding([11, 20]).on_press_maybe(ready),
+                button(text(word(name))).style(style::act).padding([11, 20]).on_press(Message::Private),
                 note(word("network.open.note.off")),
             ]
             .spacing(8)
@@ -2565,6 +2671,24 @@ enum Asked {
     Public,
 }
 
+/// Ends what the app started. The wallet's service first: no wallet stays open behind an app that has quit. The node
+/// saves its chain where it can (`node::end`); `run` still says it was on, so the next run starts it again.
+fn end(
+    service: Option<Arc<Service>>,
+    node: Option<std::process::Child>,
+    router: Option<(std::process::Child, router::Heard)>,
+) {
+    if let Some(service) = service {
+        service.stop();
+    }
+    if let Some(mut node) = node {
+        node::end(&mut node);
+    }
+    if let Some((mut router, _)) = router {
+        let _ = router.kill().and_then(|()| router.wait());
+    }
+}
+
 /// Runs `work` on a thread of its own and gives its result when done: the wallet program and the timers block,
 /// and the executor's few threads must stay free for the rest, the idle check among them.
 fn off<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> impl Future<Output = T> {
@@ -2707,9 +2831,9 @@ fn note<'a>(said: &str) -> Element<'a, Message> {
 }
 
 impl Drop for App {
-    /// However the app ends, its node and NLZ Router end with it (`App::end`).
+    /// However the app ends, what it started ends with it.
     fn drop(&mut self) {
-        self.end();
+        end(self.service.take(), self.node.0.take(), self.private.child.take());
     }
 }
 
@@ -2744,6 +2868,7 @@ mod tests {
             mining: (screen == Screen::Home).then(|| ("22.5".to_owned(), 806)),
             older: None,
             later: matches!(screen, Screen::Home | Screen::Move).then(|| ("420.175".to_owned(), "22.05".to_owned(), 3_000)),
+            own: Some("null0z1q8f3kz7w0x5p2m9t4r6c1v8n3j5h7d2s0a4e6g9u1y3k5b7l".to_owned()),
             addresses: Some((
                 "nlzt0s5b89ef2971143eb0b453cd11abe0e5f37cbfae6fa1ba2e6e85d8".to_owned(),
                 public.clone(),
@@ -2767,6 +2892,9 @@ mod tests {
             amounts: Amounts::Shown,
             from: Screen::Send,
             node: (None, true, node::Seen::default()),
+            stopping: None,
+            ending: 0,
+            died: false,
             moved: None,
             touched: std::time::Instant::now(),
             private: Private {
@@ -2815,7 +2943,7 @@ mod tests {
     fn live(screen: Screen) -> App {
         let mut app = on(screen);
         app.folder = PathBuf::from(std::env::var("NULL0Z_LIVE").expect("NULL0Z_LIVE"));
-        let service = Service::start(&app.folder).expect("the service");
+        let service = Service::start(&app.folder, None).expect("the service");
         let passphrase = Secret(std::env::var("NULL0Z_PASS").expect("NULL0Z_PASS"));
         service.ask("unlock", &[pass(&passphrase)]).expect("unlocked");
         let events = service.events();
@@ -2828,6 +2956,7 @@ mod tests {
         }
         app.balance(wallet::balances(&service).expect("balances"));
         let (private, public) = wallet::first(&service).expect("addresses");
+        app.own = Some(public.clone());
         app.addresses = Some((private, public, None));
         app.service = Some(Arc::new(service));
         app
@@ -2867,12 +2996,61 @@ mod tests {
     #[ignore = "needs a running test-network node; NULL0Z_LIVE, NULL0Z_PASS"]
     fn quit_live() {
         let folder = PathBuf::from(std::env::var("NULL0Z_LIVE").expect("NULL0Z_LIVE"));
-        let service = Service::start(&folder).expect("the service");
+        let service = Service::start(&folder, None).expect("the service");
         let passphrase = Secret(std::env::var("NULL0Z_PASS").expect("NULL0Z_PASS"));
         service.ask("unlock", &[pass(&passphrase)]).expect("unlocked");
         let began = std::time::Instant::now();
         service.stop();
         assert!(service.left() && began.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    /// A process that has ended, standing for a program of the app's.
+    fn ended() -> std::process::Child {
+        let mut this = std::process::Command::new(std::env::current_exe().expect("this test"));
+        let mut ended = this.arg("--list").stdout(std::process::Stdio::null()).spawn().expect("started");
+        ended.wait().expect("ended");
+        ended
+    }
+
+    /// A node that ended by itself is not shown as on, and one that is stopping is not started beside.
+    #[test]
+    fn a_node_that_ended_is_seen() {
+        let mut app = on(Screen::Mining);
+        app.folder = PathBuf::from("no such folder");
+        app.node.0 = Some(ended());
+        let _ = app.update(Message::Watch);
+        assert!(app.died && !app.runs() && app.screen == Screen::Node);
+        app.stopping = Some(After::Off);
+        let _ = app.update(Message::Ready(Ok(())));
+        assert!(app.node.0.is_none() && app.stopping == Some(After::Off));
+        let _ = app.update(Message::Ended);
+        assert!(!app.runs());
+    }
+
+    /// The router says it is connected with its exit, and no proxy where it opens a browser: the network is on then.
+    #[test]
+    fn a_connected_router_is_shown_as_on() {
+        let mut app = on(Screen::Network);
+        app.private = Private::default();
+        let _ = app.heard(router::Said::Exit("e1184c9a".to_owned()));
+        let _ = app.heard(router::Said::Browser(Ok("chrome".to_owned())));
+        assert_eq!(app.private.proxy.as_deref(), Some(router::PROXY));
+        let _ = app.heard(router::Said::Ended);
+        assert!(app.private.proxy.is_none() && app.private.stuck);
+    }
+
+    /// Quit during a Stop leaves once both have ended, not with the first, and keeps nothing typed meanwhile.
+    #[test]
+    fn quit_waits_for_all_it_ends() {
+        let mut app = on(Screen::Home);
+        (app.stopping, app.ending) = (Some(After::Off), 1);
+        let _ = app.update(Message::Tray(Some(tray::Asked::Quit)));
+        assert!(app.ending == 2 && app.stopping == Some(After::Quit));
+        assert!(app.words.0.is_empty() && app.fields.iter().all(|field| field.0.is_empty()));
+        let _ = app.update(Message::Ended);
+        assert_eq!(app.ending, 1);
+        let _ = app.update(Message::Ended);
+        assert_eq!(app.ending, 0);
     }
 
     /// Help opened from Restore and left again shows Restore as it was, its typed words still there.
@@ -2996,10 +3174,26 @@ mod tests {
         drop(emulator.into_state());
     }
 
+    /// A node's log for the screens drawn: an hour's rates and three blocks.
+    fn log_drawn() -> String {
+        use std::fmt::Write as _;
+        let mut log = String::from(
+            "[07:15:02] chain  height 781, difficulty 36 (about 43200 s a block alone), 0 tx waiting, 8 peers\n[07:20:00] block  found block 781, waiting\n",
+        );
+        for at in 0..60u64 {
+            let rate = if at == 30 { 150 } else { 350 + at % 7 * 5 };
+            let _ = writeln!(
+                log,
+                "[07:{at:02}:00] miner  speed 10s/60s/15m 370 {rate} 360 H/s, max 400 H/s, 2 blocks found"
+            );
+        }
+        log += "[08:14:00] chain  height 784, difficulty 36 (about 43200 s a block alone), 0 tx waiting, 8 peers\n";
+        log
+    }
+
     /// Draws each screen, headless, to `target/screens/<screen>-<renderer>.png`, for a person to look at.
     #[test]
     fn every_screen_draws() {
-        use std::fmt::Write as _;
         let screens = [
             (Screen::Setup, "setup"),
             (Screen::Words, "words"),
@@ -3019,8 +3213,13 @@ mod tests {
             (Screen::Node, "run"),
             (Screen::Failed, "failed-no-relays"),
             (Screen::Network, "network"),
+            (Screen::Network, "network-connecting"),
             (Screen::Node, "node"),
             (Screen::Node, "run-asking"),
+            (Screen::Node, "run-died"),
+            (Screen::Node, "node-stopping"),
+            (Screen::Settings, "settings-stopping"),
+            (Screen::Home, "quitting"),
             (Screen::Mining, "mining"),
             (Screen::Mining, "mining-off"),
             (Screen::Settings, "settings"),
@@ -3041,24 +3240,19 @@ mod tests {
             }
             if matches!(name, "node" | "mining" | "mining-off") {
                 // No node is started: a process that has ended stands for one, and the log is the test's.
-                app.node.0 = std::process::Command::new(std::env::current_exe().expect("this test"))
-                    .arg("--list")
-                    .stdout(std::process::Stdio::null())
-                    .spawn()
-                    .ok();
-                let mut log = String::from(
-                    "[07:15:02] chain  height 781, difficulty 36 (about 43200 s a block alone), 0 tx waiting, 8 peers\n[07:20:00] block  found block 781, waiting\n",
-                );
-                for at in 0..60u64 {
-                    let rate = if at == 30 { 150 } else { 350 + at % 7 * 5 };
-                    let _ = writeln!(
-                        log,
-                        "[07:{at:02}:00] miner  speed 10s/60s/15m 370 {rate} 360 H/s, max 400 H/s, 2 blocks found"
-                    );
-                }
-                log += "[08:14:00] chain  height 784, difficulty 36 (about 43200 s a block alone), 0 tx waiting, 8 peers\n";
-                app.node.2 = node::seen(&log);
+                app.node.0 = Some(ended());
+                app.node.2 = node::seen(&log_drawn());
                 app.node.1 = name != "mining-off";
+            }
+            app.died = name == "run-died";
+            app.stopping = match name {
+                "node-stopping" | "settings-stopping" => Some(After::Off),
+                "quitting" => Some(After::Quit),
+                _ => None,
+            };
+            if name == "network-connecting" {
+                let silent = Arc::new(std::sync::Mutex::new(std::sync::mpsc::channel().1));
+                app.private = Private { child: Some((ended(), silent)), ..Private::default() };
             }
             if name == "run-asking" {
                 app.asking = true;
@@ -3092,6 +3286,10 @@ mod tests {
             let mut drawn = iced_test::Simulator::with_size(settings, (1280.0, 800.0), app.view());
             let snapshot = drawn.snapshot(&style::theme()).expect("a snapshot");
             assert!(snapshot.matches_image(folder.join(name)).expect("written"));
+            // And in the smallest window the app allows.
+            let mut drawn = iced_test::Simulator::with_size(self::settings(), (1040.0, 640.0), app.view());
+            let snapshot = drawn.snapshot(&style::theme()).expect("a snapshot");
+            assert!(snapshot.matches_image(folder.join(format!("{name}-small"))).expect("written"));
         }
     }
 }

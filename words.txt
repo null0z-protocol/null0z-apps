@@ -236,6 +236,8 @@ nav.run: Run a node
 nav.send: Send
 nav.settings: Settings
 network.browser: Other programs
+network.connecting.text: It is finding three relays to go through. Your browser opens once it is connected.
+network.connecting: Connecting to the private network
 network.copy: Copy
 network.fact.address: Browser address
 network.fact.off: Off
@@ -277,6 +279,8 @@ node.recent: Latest blocks
 node.running: Running since {time}
 node.stop.note: Stopping also stops mining.
 node.stop: Stop the node
+node.stopping.note: It saves its copy of the chain first.
+node.stopping: Stopping…
 node.taken: Port {port} and the fifteen after it are taken.
 node.up: Up to date
 receive.ask.amount: 0.0000
@@ -295,6 +299,7 @@ receive.request: Payment request
 run.ask.no: Not now
 run.ask.title: What should this computer do?
 run.ask.yes: Start the node
+run.died: The node stopped by itself. Its file node.log, in the data folder, may say why. Turn it on to start it again.
 run.is_off.text: The wallet works without one. It reads the chain from a node on the network, through relays.
 run.is_off: This computer does not run a node
 run.mine.text: Each block this computer finds pays {reward} to your wallet.
@@ -329,6 +334,8 @@ send.payment: Payment
 send.progress: Sending
 send.public.note: Anyone can see a public payment.
 send.public: Pay publicly
+send.review.busy: The wallet is busy reading the chain. You can move once it is done.
+send.review.fill: Fill in what is missing to go on.
 send.review.fix: Fix what is marked to go on.
 send.review: Review
 send.step.four: Waiting for the next block
@@ -367,6 +374,7 @@ settings.reads: The wallet reads the chain from
 settings.rewards: Mining rewards go to
 settings.run.off: Off: this app is a wallet. On: it also keeps a copy of the chain, and can mine.
 settings.run.on: Turning it off stops the node and mining.
+settings.run.stopping: Stopping… The node saves its copy of the chain first.
 settings.run: Run a node
 settings.wallet: Wallet
 state.block: Block

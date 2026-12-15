@@ -51,8 +51,8 @@ impl App {
         let (name, about, asked) = TOPICS[self.topic.min(TOPICS.len() - 1)];
         // Mining and Node are in the list of screens only while a node runs.
         let about = match name {
-            "nav.mining" if self.node.0.is_some() => Some(Screen::Mining),
-            "nav.node" if self.node.0.is_some() => Some(Screen::Node),
+            "nav.mining" if self.runs() => Some(Screen::Mining),
+            "nav.node" if self.runs() => Some(Screen::Node),
             _ => about,
         };
         let open = about.filter(|_| links).map(|screen| {

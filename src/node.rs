@@ -55,7 +55,9 @@ pub fn start(folder: &Path, mine: bool) -> Result<(Child, u16), String> {
     // A log begun afresh: the last run's height and peers are not this one's, and the node is silent while it
     // reads its chain.
     let log = fs::File::create(file("node.log")).map_err(|e| e.to_string())?;
-    node.stdin(if held { Stdio::piped() } else { Stdio::null() }).stdout(log).stderr(Stdio::null());
+    // Its errors too, so a node that ended by itself leaves there why.
+    let errors = log.try_clone().map_err(|e| e.to_string())?;
+    node.stdin(if held { Stdio::piped() } else { Stdio::null() }).stdout(log).stderr(errors);
     // Below normal priority, as `start` runs it, and no console window of its own.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut node, 0x4000 | 0x0800_0000);
@@ -64,9 +66,8 @@ pub fn start(folder: &Path, mine: bool) -> Result<(Child, u16), String> {
     Ok((child, port))
 }
 
-/// Stops the node and records that Run a node is off.
-pub fn stop(folder: &Path, node: &mut Child) -> Result<(), String> {
-    end(node);
+/// Records that Run a node is off.
+pub fn off(folder: &Path) -> Result<(), String> {
     fs::write(folder.join("run"), "off").map_err(|e| e.to_string())
 }
 

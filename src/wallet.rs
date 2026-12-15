@@ -84,17 +84,13 @@ pub fn settle(folder: &Path) -> Result<(), String> {
 }
 
 /// The nodes the wallet reads the chain from, the one with most work taken: the first in `peers` that takes a
-/// connection, so one that is down does not stop the wallet, or the first of them if none does; and, when Run a
-/// node is on (`run`), this computer's own at its port, read with no relays between and taking no place at a
-/// server's, whose places for one home's links are few. Not otherwise: a refused link here costs seconds a read.
-pub fn node_at(folder: &Path) -> Option<String> {
+/// connection, so one that is down does not stop the wallet, or the first of them if none does; and before it this
+/// computer's own at `own`, the port it took, read with no relays between and taking no place at a server's, whose
+/// places for one home's links are few. Not otherwise: a refused link here costs seconds a read.
+pub fn node_at(folder: &Path, own: Option<u16>) -> Option<String> {
     let peers = fs::read_to_string(folder.join("peers")).ok()?;
     let far = peers.split_whitespace().find(|peer| answers(peer)).or_else(|| peers.split_whitespace().next())?;
-    let run = fs::read_to_string(folder.join("run")).unwrap_or_default();
-    Some(match run.trim() {
-        "node" | "miner" => format!("127.0.0.1:{},{far}", crate::node::port(folder)),
-        _ => far.to_owned(),
-    })
+    Some(own.map_or_else(|| far.to_owned(), |port| format!("{},{far}", self::own(port))))
 }
 
 /// Keeps what the wallet says as it works in `file`, begun afresh each start as `node.log` is, each line with the
@@ -141,6 +137,8 @@ pub struct Service {
     pub run: u64,
     /// The nodes it reads the chain from, the first one first: as it was started, or as `use_node` had it since.
     nodes: Mutex<String>,
+    /// Those nodes as it was started.
+    started: String,
     /// Its input and its process: what ending it takes.
     ending: Arc<Ending>,
     /// The requests not yet answered, by id.
@@ -235,8 +233,8 @@ static RUNS: AtomicU64 = AtomicU64::new(0);
 
 impl Service {
     /// Starts the service for the folder's wallet, reading the chain from `node_at`.
-    pub fn start(folder: &Path) -> Result<Self, String> {
-        let node = node_at(folder).ok_or_else(|| crate::words::word("error.no_node").to_owned())?;
+    pub fn start(folder: &Path, own: Option<u16>) -> Result<Self, String> {
+        let node = node_at(folder, own).ok_or_else(|| crate::words::word("error.no_node").to_owned())?;
         // What the wallet says as it works goes to its standard error, kept in `wallet.log` (`log`).
         let mut child = program()?
             .arg("serve")
@@ -288,7 +286,8 @@ impl Service {
         let events = Arc::new(Mutex::new(events));
         Ok(Self {
             run: RUNS.fetch_add(1, Ordering::Relaxed),
-            nodes: Mutex::new(node),
+            nodes: Mutex::new(node.clone()),
+            started: node,
             ending: Arc::new(Ending { input: Mutex::new(Some(input)), child: Mutex::new(child) }),
             asked,
             next: 1.into(),
@@ -496,7 +495,7 @@ pub fn calls(service: &Service) -> Vec<String> {
 
 /// `calls` for a folder whose wallet is locked, asked of a service started for the question alone.
 pub fn calls_at(folder: &Path) -> Vec<String> {
-    Service::start(folder).map_or_else(
+    Service::start(folder, None).map_or_else(
         |_| Vec::new(),
         |service| {
             let calls = calls(&service);
@@ -506,14 +505,44 @@ pub fn calls_at(folder: &Path) -> Vec<String> {
     )
 }
 
+/// Whether `words` are another wallet's than the folder's, asked of `kept` or of a service started for the question
+/// alone. Only its plain answer counts: with none, `restore` decides, as it does after.
+pub fn others(folder: &Path, kept: Option<&Service>, words: &Secret) -> bool {
+    let asked = |service: &Service| {
+        let said = service.ask("words-match", &[("words", Value::Text(&words.0))]);
+        said.is_ok_and(|ok| matches!(ok.get("matches"), Json::Bool(false)))
+    };
+    match kept {
+        Some(kept) => asked(kept),
+        None => Service::start(folder, None).is_ok_and(|service| {
+            let others = asked(&service);
+            service.stop();
+            others
+        }),
+    }
+}
+
 /// Has the wallet read the chain from this computer's node, at `port`, before the others.
 pub fn use_node(service: &Service, port: u16) -> Result<(), Refusal> {
     let node = own(port);
     service.ask("use-node", &[("node", Value::Text(&node))])?;
-    let mut nodes = held(&service.nodes);
-    let rest = nodes.split(',').filter(|other| *other != node).map(str::to_owned);
-    *nodes = std::iter::once(node.clone()).chain(rest).collect::<Vec<_>>().join(",");
+    *held(&service.nodes) = ahead(&service.started, &node);
     Ok(())
+}
+
+/// Has the wallet read again from the nodes of the network first, this computer's being stopped: from the first of
+/// them, under the name it must prove, since a service started beside this computer's node was started with that
+/// one first. A wallet from before this was possible refuses, and goes on as it was.
+pub fn leave_node(service: &Service) -> Result<(), Refusal> {
+    let Some(far) = service.started.split(',').find(|node| !node.starts_with("127.0.0.1:")) else { return Ok(()) };
+    service.ask("use-node", &[("node", Value::Text(far))])?;
+    *held(&service.nodes) = ahead(&service.started, far);
+    Ok(())
+}
+
+/// The nodes `started` with `node` put first, each once.
+fn ahead(started: &str, node: &str) -> String {
+    std::iter::once(node).chain(started.split(',').filter(|other| *other != node)).collect::<Vec<_>>().join(",")
 }
 
 /// The next of the wallet's addresses not given out yet, private and public.
@@ -713,12 +742,40 @@ pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
             memo: item.get("memo").text().unwrap_or_default().to_owned(),
         })
     };
-    items.iter().filter_map(entry).collect()
+    let mut entries: Vec<Entry> = items.iter().filter_map(entry).collect();
+    // What is in no block yet comes first, wherever the wallet lists it.
+    entries.sort_by_key(|entry| entry.block.is_some());
+    entries
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether words are this wallet's, live, in `NULL0Z_LIVE`, a folder with `peers` alone: a wallet is made there, its
+    /// words are told from another's once it has a store, open or locked, and by a service started to ask.
+    #[test]
+    #[ignore = "makes a wallet in the folder; NULL0Z_LIVE, NULL0Z_PASS, the wallet beside the test"]
+    fn words_live() {
+        let folder = PathBuf::from(std::env::var("NULL0Z_LIVE").expect("NULL0Z_LIVE"));
+        let passphrase = Secret(std::env::var("NULL0Z_PASS").expect("NULL0Z_PASS"));
+        let made = || Secret(run(&["new"], None).expect("words").trim().to_owned());
+        let (words, another) = (made(), made());
+        let service = Service::start(&folder, None).expect("the service");
+        let fields = [("words", Value::Text(&words.0)), ("passphrase", Value::Text(&passphrase.0))];
+        service.ask("restore", &fields).expect("restored");
+        let until = Instant::now() + Duration::from_secs(300);
+        while !folder.join("store").exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(folder.join("store").exists(), "a store");
+        let told = |kept: Option<&Service>| (others(&folder, kept, &words), others(&folder, kept, &another));
+        assert_eq!(told(Some(&service)), (false, true), "open");
+        service.ask("lock", &[]).expect("locked");
+        assert_eq!(told(Some(&service)), (false, true), "locked");
+        service.stop();
+        assert_eq!(told(None), (false, true), "asked of a service of its own");
+    }
 
     /// The calls of the wallet's release after 11, live, on a copy of a wallet's folder: it lists them while locked,
     /// New address moves what Receive shows and not what a move pays, and it turns to this computer's node.
@@ -730,7 +787,7 @@ mod tests {
         for call in ["change-passphrase", "restore", "new-address", "request", "touch", "use-node"] {
             assert!(known.iter().any(|known| known == call), "{call}");
         }
-        let service = Service::start(&folder).expect("the service");
+        let service = Service::start(&folder, None).expect("the service");
         let passphrase = Secret(std::env::var("NULL0Z_PASS").expect("NULL0Z_PASS"));
         service.ask("unlock", &[("passphrase", Value::Text(&passphrase.0))]).expect("unlocked");
         service.ask("touch", &[]).expect("touched");
@@ -742,8 +799,20 @@ mod tests {
         assert!(!service.reads_own(18556));
         use_node(&service, 18556).expect("turned");
         assert!(service.reads_own(18556) && !service.reads_own(18555));
+        // Only the wallet of the release after 12 takes a node with its name.
+        if leave_node(&service).is_ok() {
+            assert!(!service.reads_own(18556));
+            println!("turned back");
+        }
         service.stop();
         assert!(service.left());
+    }
+
+    /// A node put first is listed once, the others after it as they were, whether or not it was among them.
+    #[test]
+    fn a_node_put_first_is_listed_once() {
+        assert_eq!(ahead("a:1=x,b:2=y", "127.0.0.1:3"), "127.0.0.1:3,a:1=x,b:2=y");
+        assert_eq!(ahead("127.0.0.1:3,a:1=x", "a:1=x"), "a:1=x,127.0.0.1:3");
     }
 
     /// The newest address is the one `given` names; a wallet that does not name one shows the first.
