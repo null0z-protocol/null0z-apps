@@ -39,6 +39,11 @@ skip = [  # the toolkit's own doubles, which only its authors can unify; any new
     { crate = "windows-sys@0.52.0", reason = "two versions in iced 0.14's own tree" },
     { crate = "windows-sys@0.59.0", reason = "two versions in iced 0.14's own tree" },
     { crate = "windows-sys@0.61.2", reason = "two versions in iced 0.14's own tree" },
+    # tray-icon's macOS and Linux tree, newer than iced 0.14's; not in the Windows build, where it alone is used
+    { crate = "block2@0.5.1", reason = "iced 0.14's beside tray-icon's, macOS only" },
+    { crate = "objc2-app-kit@0.2.2", reason = "iced 0.14's beside tray-icon's, macOS only" },
+    { crate = "objc2-ui-kit@0.2.2", reason = "iced 0.14's beside tray-icon's, macOS only" },
+    { crate = "png@0.17.16", reason = "tiny-skia's beside tray-icon's, which takes it on macOS and Linux only" },
 ]
 
 [sources]

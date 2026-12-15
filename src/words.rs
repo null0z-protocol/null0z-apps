@@ -1,6 +1,5 @@
-//! Everything the app says (the coin's design/usability.md, "All words in one file"): `words.txt`, `name: text` a
-//! line, built in, its names those of the designs' `words.txt` and of `start`'s, so the app and the terminal say
-//! the same.
+//! Everything the app says, in one file: `words.txt`, `name: text` a line, built in, its names those of `start`'s,
+//! so the app and the terminal say the same.
 
 /// The words file: one entry a line, `name: text`, `{key}` where a value goes.
 const WORDS: &str = include_str!("../words.txt");
@@ -20,18 +19,27 @@ mod tests {
     use super::WORDS;
 
     /// The sources whose names the tests read.
-    const SOURCES: [&str; 4] =
-        [include_str!("main.rs"), include_str!("style.rs"), include_str!("wallet.rs"), include_str!("words.rs")];
+    const SOURCES: [&str; 9] = [
+        include_str!("main.rs"),
+        include_str!("help.rs"),
+        include_str!("running.rs"),
+        include_str!("settings.rs"),
+        include_str!("node.rs"),
+        include_str!("style.rs"),
+        include_str!("tray.rs"),
+        include_str!("wallet.rs"),
+        include_str!("words.rs"),
+    ];
 
     /// Every quoted text in the sources shaped like a name: lower-case parts joined by dots, starting with a letter,
-    /// not a source file. A quote as a character or escaped in a text opens no text.
+    /// not a file name. A quote as a character or escaped in a text opens no text.
     fn used() -> Vec<String> {
         let sources = SOURCES.map(|source| source.replace("'\"'", "").replace("\\\"", ""));
         let quoted = sources.iter().flat_map(|source| source.split('"').skip(1).step_by(2));
         let named = |text: &&str| {
             text.starts_with(|c: char| c.is_ascii_lowercase())
                 && text.contains('.')
-                && !["rs", "txt"].contains(&text.rsplit('.').next().unwrap_or_default())
+                && !["rs", "txt", "log"].contains(&text.rsplit('.').next().unwrap_or_default())
                 && text.split('.').all(|part| {
                     !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
                 })

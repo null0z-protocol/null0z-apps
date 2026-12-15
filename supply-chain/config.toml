@@ -59,6 +59,10 @@ criteria = "safe-to-deploy"
 version = "0.5.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.block2]]
+version = "0.6.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.bytemuck]]
 version = "1.25.2"
 criteria = "safe-to-deploy"
@@ -137,6 +141,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.crc32fast]]
 version = "1.5.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.crossbeam-channel]]
+version = "0.5.17"
 criteria = "safe-to-deploy"
 
 [[exemptions.crossbeam-utils]]
@@ -383,6 +391,10 @@ criteria = "safe-to-deploy"
 version = "0.3.107"
 criteria = "safe-to-deploy"
 
+[[exemptions.keyboard-types]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.kurbo]]
 version = "0.10.4"
 criteria = "safe-to-deploy"
@@ -471,6 +483,10 @@ criteria = "safe-to-deploy"
 version = "0.9.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.muda]]
+version = "0.22.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.naga]]
 version = "27.0.3"
 criteria = "safe-to-deploy"
@@ -509,6 +525,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.objc2-app-kit]]
 version = "0.2.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.objc2-app-kit]]
+version = "0.3.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.objc2-cloud-kit]]
@@ -553,6 +573,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.objc2-ui-kit]]
 version = "0.2.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.objc2-ui-kit]]
+version = "0.3.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.objc2-uniform-type-identifiers]]
@@ -605,7 +629,7 @@ criteria = "safe-to-deploy"
 
 [[exemptions.png]]
 version = "0.18.1"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.polling]]
 version = "3.12.0"
@@ -869,6 +893,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.tracing-core]]
 version = "0.1.37"
+criteria = "safe-to-deploy"
+
+[[exemptions.tray-icon]]
+version = "0.28.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.ttf-parser]]

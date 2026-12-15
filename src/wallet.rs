@@ -1,8 +1,7 @@
-//! The wallet program the app drives (the coin's design/usability.md, "Separate programs underneath"): the same
-//! `wallet` that `start` runs, beside this program, on the same folder (`words`, `address`, `store`, `peers`,
-//! `run`), so a wallet made by either opens in the other. Once the words are sealed it is `wallet serve`, a process
-//! of its own that keeps what reading the wallet takes and makes the spend keys for each payment alone, so this
-//! one holds no key (the coin's design/wallet-service.md).
+//! The wallet program the app drives: the same `wallet` that `start` runs, beside this program, on the same folder
+//! (`words`, `address`, `store`, `peers`, `run`), so a wallet made by either opens in the other. Once the words are
+//! sealed it is `wallet serve`, a process of its own that keeps what reading the wallet takes and makes the spend keys
+//! for each payment alone, so this one holds no key.
 
 use rpc::Json;
 use std::collections::HashMap;
@@ -13,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::{Duration, Instant};
 use std::{fmt, fs};
 
 /// A secret held in memory: the 24 words or the passphrase. Its bytes are overwritten when it is dropped, and it
@@ -83,11 +83,37 @@ pub fn settle(folder: &Path) -> Result<(), String> {
     settled().map_err(|e| e.to_string())
 }
 
-/// The node the wallet reads the chain from: the first in `peers` that takes a connection, so one that is down does
-/// not stop the wallet, or the first of them if none does.
+/// The nodes the wallet reads the chain from, the one with most work taken: the first in `peers` that takes a
+/// connection, so one that is down does not stop the wallet, or the first of them if none does; and, when Run a
+/// node is on (`run`), this computer's own at its port, read with no relays between and taking no place at a
+/// server's, whose places for one home's links are few. Not otherwise: a refused link here costs seconds a read.
 pub fn node_at(folder: &Path) -> Option<String> {
     let peers = fs::read_to_string(folder.join("peers")).ok()?;
-    peers.split_whitespace().find(|peer| answers(peer)).or_else(|| peers.split_whitespace().next()).map(str::to_owned)
+    let far = peers.split_whitespace().find(|peer| answers(peer)).or_else(|| peers.split_whitespace().next())?;
+    let run = fs::read_to_string(folder.join("run")).unwrap_or_default();
+    Some(match run.trim() {
+        "node" | "miner" => format!("127.0.0.1:{},{far}", crate::node::port(folder)),
+        _ => far.to_owned(),
+    })
+}
+
+/// Keeps what the wallet says as it works in `file`, begun afresh each start as `node.log` is, each line with the
+/// time (UTC). The wallet says no passphrase, words or key there: its lines are steps, the nodes' errors and the
+/// files'. Two name a payment, its amount (`paying ... and a fee of ...`) and the relays it went by (`sent ...`),
+/// which the store keeps sealed: they are left out, so the log holds nothing the store hides.
+fn log(said: impl std::io::Read + Send + 'static, file: &Path) {
+    let Ok(mut file) = fs::File::create(file) else { return };
+    std::thread::spawn(move || {
+        for line in BufReader::new(said).lines() {
+            let Ok(line) = line else { break };
+            if (line.starts_with("paying ") && line.contains(" and a fee of ")) || line.starts_with("sent") {
+                continue;
+            }
+            let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let at = seconds % 86_400;
+            let _ = writeln!(file, "[{:02}:{:02}:{:02}] {line}", at / 3600, at / 60 % 60, at % 60);
+        }
+    });
 }
 
 /// Whether the node named as `<address>` or `<address>=<name>` takes a connection within three seconds.
@@ -120,6 +146,9 @@ pub struct Service {
     asked: Arc<Mutex<HashMap<u64, mpsc::Sender<Answer>>>>,
     next: AtomicU64,
     events: Arc<Mutex<mpsc::Receiver<Event>>>,
+    /// How many times it has read the chain to its end, and how many it had when the wallet was last opened.
+    followed: Arc<AtomicU64>,
+    opened: AtomicU64,
 }
 
 /// The service's answer: its `ok` object, or its refusal.
@@ -174,22 +203,26 @@ impl Service {
     /// Starts the service for the folder's wallet, reading the chain from `node_at`.
     pub fn start(folder: &Path) -> Result<Self, String> {
         let node = node_at(folder).ok_or_else(|| crate::words::word("error.no_node").to_owned())?;
-        // What the wallet says as it works goes to its standard error, which nothing here reads.
+        // What the wallet says as it works goes to its standard error, kept in `wallet.log` (`log`).
         let mut child = program()?
             .arg("serve")
             .arg(folder.join("store"))
             .arg(&node)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
-        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(input), Some(output), Some(said)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
             return Err(Refusal::ended().message);
         };
+        log(said, &folder.join("wallet.log"));
         let asked = Arc::new(Mutex::new(HashMap::<u64, mpsc::Sender<Answer>>::new()));
         let (tell, events) = mpsc::channel();
         let waiting = Arc::clone(&asked);
+        let followed = Arc::new(AtomicU64::new(0));
+        let reads = Arc::clone(&followed);
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines() {
                 let Ok(line) = line else { break };
@@ -202,7 +235,10 @@ impl Service {
                         continue;
                     }
                     (None, Some("node")) => Event::Node(match json.get("state").text() {
-                        Some("up_to_date") => Chain::Read(json.get("height").number().unwrap_or(0)),
+                        Some("up_to_date") => {
+                            reads.fetch_add(1, Ordering::Relaxed);
+                            Chain::Read(json.get("height").number().unwrap_or(0))
+                        }
                         Some("unreachable") => Chain::Unreachable,
                         _ => Chain::Reading(json.get("height").number()),
                     }),
@@ -224,12 +260,17 @@ impl Service {
             asked,
             next: 1.into(),
             events,
+            followed,
+            opened: 0.into(),
         })
     }
 
     /// The answer to `call` with `fields`. The request is written whole into a `Secret`, which is wiped.
     pub fn ask(&self, call: &str, fields: &[(&str, Value)]) -> Answer {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        if matches!(call, "unlock" | "restore") {
+            self.opened.store(self.followed.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
         let size: usize = fields
             .iter()
             .map(|(key, value)| key.len() + 8 + if let Value::Text(text) = value { 6 * text.len() } else { 24 })
@@ -282,12 +323,21 @@ fn answer(json: Json) -> Answer {
             "ok" => return Ok(value),
             "error" => {
                 let text = |key| value.get(key).text().unwrap_or_default().to_owned();
-                return Err(Refusal { code: text("code"), message: text("message") });
+                return Err(Refusal { code: text("code"), message: plain(text("message")) });
             }
             _ => {}
         }
     }
     Err(Refusal::ended())
+}
+
+/// A refusal as this app says it: an older wallet program's wait for coins to move names its own command, which no
+/// one here types.
+fn plain(message: String) -> String {
+    if message.starts_with("too little in the newest pool") {
+        return crate::words::word("send.error.pools").to_owned();
+    }
+    message
 }
 
 /// Writes `text` into `line` as a JSON string, escaping in place so no copy is made.
@@ -323,6 +373,13 @@ pub struct Balances {
     pub mining: Option<(String, u64)>,
     /// The notes of a pool too old to spend from until they are moved, in NLZ; in no balance meanwhile.
     pub older: Option<String>,
+    /// While coins wait to move into a pool a payment spends from: the part of the private balance a payment can
+    /// spend now and the coins still moving, both in NLZ, and the seconds until they have moved, which the wallet
+    /// works out from the drawn heights.
+    pub later: Option<(String, String, u64)>,
+    /// Whether the wallet pays a public address from the public coins when asked to: an older one pays it from
+    /// the private notes whatever is asked, so the choice is offered only when this is so.
+    pub pays_public: bool,
 }
 
 /// The balances, read from the service.
@@ -331,12 +388,20 @@ pub fn balances(service: &Service) -> Result<Balances, Refusal> {
     let units = |key| ok.get(key).number().unwrap_or(0);
     let mining = ok.get("ripens_at").number().filter(|_| units("waiting") > 0).map(|at| (coins(units("waiting")), at));
     let older = Some(units("moving")).filter(|older| *older > 0).map(coins);
+    // A wallet that pays from the newest pool alone counts the pool before's coins in `private` and not in `ready`;
+    // one that pays from both has `ready` equal to `private`. Either way the coins of older pools are in `moving`.
+    let private = units("private");
+    let ready = ok.get("ready").number().unwrap_or(private).min(private);
+    let still = private - ready + units("moving");
+    let later = ok.get("ready_in").number().filter(|_| still > 0).map(|seconds| (coins(ready), coins(still), seconds));
     Ok(Balances {
-        private: coins(units("private")),
+        private: coins(private),
         public: coins(units("public")),
         moves: units("moves"),
         mining,
         older,
+        later,
+        pays_public: matches!(ok.get("pays_public"), Json::Bool(true)),
     })
 }
 
@@ -348,14 +413,29 @@ pub fn addresses(service: &Service) -> Result<(String, String), Refusal> {
 }
 
 /// The fee a payment of `amount` to `to` would pay, or with `shield` a move of it into the private balance.
-pub fn fee(service: &Service, to: &str, amount: u64, shield: bool) -> Result<u64, Refusal> {
+/// With `public` the public coins pay: a move into the private balance when `to` is empty, else a payment to `to`
+/// in the open.
+pub fn fee(service: &Service, to: &str, amount: u64, public: bool) -> Result<u64, Refusal> {
     let amount = ("amount", Value::Number(amount));
-    let ok = if shield {
-        service.ask("fee", &[("for", Value::Text("move")), ("direction", Value::Text("shield")), amount])?
-    } else {
-        service.ask("fee", &[("for", Value::Text("send")), ("to", Value::Text(to)), amount])?
+    let ok = match (public, to.is_empty()) {
+        (true, true) => {
+            service.ask("fee", &[("for", Value::Text("move")), ("direction", Value::Text("shield")), amount])?
+        }
+        (true, false) => {
+            let fields =
+                [("for", Value::Text("send")), ("to", Value::Text(to)), amount, ("from", Value::Text("public"))];
+            service.ask("fee", &fields)?
+        }
+        (false, _) => service.ask("fee", &[("for", Value::Text("send")), ("to", Value::Text(to)), amount])?,
     };
     ok.get("fee").number().ok_or_else(Refusal::ended)
+}
+
+/// Moves every note of an older pool into the newest at once, each in a transaction of its own: the moves then
+/// go together, which ties them to one wallet and to this moment, where the drawn times spread them.
+pub fn move_now(service: &Service, passphrase: &Secret) -> Result<(), Refusal> {
+    let fields = [("passphrase", Value::Text(&passphrase.0)), ("direction", Value::Text("pools")), ("now", Value::Yes)];
+    service.ask("move", &fields).map(|_| ())
 }
 
 /// Proves and sends a payment of `amount` to `to` with `memo`, from the private balance or, to a public address,
@@ -365,20 +445,56 @@ pub fn pay(
     service: &Service,
     passphrase: &Secret,
     payment: (&str, u64, &str),
-    shield: bool,
+    public: bool,
     direct: bool,
 ) -> Result<(), Refusal> {
     let (to, amount, memo) = payment;
+    let shield = public && to.is_empty();
     let mut fields = vec![("passphrase", Value::Text(&passphrase.0)), ("amount", Value::Number(amount))];
     if shield {
         fields.push(("direction", Value::Text("shield")));
     } else {
         fields.extend([("to", Value::Text(to)), ("memo", Value::Text(memo))]);
     }
+    if public && !shield {
+        fields.push(("from", Value::Text("public")));
+    }
     if direct {
         fields.push(("direct", Value::Yes));
     }
     service.ask(if shield { "move" } else { "send" }, &fields).map(drop)
+}
+
+/// The most transactions one opening of the wallet moves older coins with.
+const RENEWED: usize = 8;
+
+/// How long the moves wait for the wallet's first reading of the chain after it is opened.
+const CAUGHT: Duration = Duration::from_secs(600);
+
+/// Moves the coins of pools too old to spend from into the newest, a transaction a note, until none is left, the
+/// wallet refuses or a move leaves as many as before. Asked when the wallet is opened, while its passphrase is
+/// at hand, and never beside a payment, which the time would link to the coins moved.
+pub fn renew(service: &Service, passphrase: &Secret) {
+    let fields = [("passphrase", Value::Text(&passphrase.0)), ("direction", Value::Text("pools"))];
+    // The wallet reads the chain at once when it is opened, from the height its store was saved at: until it has,
+    // it counts the moves due back then, often none.
+    let since = Instant::now();
+    while service.followed.load(Ordering::Relaxed) <= service.opened.load(Ordering::Relaxed) && since.elapsed() < CAUGHT
+    {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let left = || balances(service).map_or(0, |balances| balances.moves);
+    let mut before = left();
+    for _ in 0..RENEWED {
+        if before == 0 || service.ask("move", &fields).is_err() {
+            break;
+        }
+        let after = left();
+        if after >= before {
+            break;
+        }
+        before = after;
+    }
 }
 
 /// Units in one NLZ.
@@ -392,8 +508,9 @@ pub const FEE: u64 = 1_000;
 /// (`Ledger::scale`). Until the wallet has priced a payment, its review says "up to" this.
 pub const MOST: u64 = 8 * FEE * 16;
 
-/// The most fee a move from the public balance into the private one pays: the floor at 16 times.
-pub const SHIELD_MOST: u64 = FEE * 16;
+/// The most fee the public coins pay, for a move into the private balance or a payment in the open: the floor at 16
+/// times.
+pub const PUBLIC_MOST: u64 = FEE * 16;
 
 /// An amount typed in NLZ, such as `12.5`, in units; `None` if it is not one.
 pub fn units(text: &str) -> Option<u64> {
@@ -453,6 +570,7 @@ pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
             "received" => ("activity.kind.received", true),
             "mined" => ("activity.kind.mined", true),
             "sent" => ("activity.kind.sent", false),
+            "moved" => ("activity.kind.moved", false),
             "shielded" => ("activity.kind.shielded", false),
             "unshielded" if item.get("to").text() == Some(home) => ("activity.kind.unshielded", false),
             "unshielded" => ("activity.kind.sent_public", false),
@@ -461,7 +579,8 @@ pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
         let state = item.get("state").text()?;
         (state != "dropped").then(|| Entry {
             kind,
-            amount: item.get("amount").number().unwrap_or(0),
+            // A move between the wallet's own pools costs it the fee alone.
+            amount: item.get(if kind == "activity.kind.moved" { "fee" } else { "amount" }).number().unwrap_or(0),
             came,
             block: item.get("height").number(),
             mined: state == "mined",
@@ -476,6 +595,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_refusal_names_the_wallet_program_s_commands() {
+        let said = plain(
+            "too little in the newest pool: 26.55002 NLZ waits to move from the pool before, one note \
+             at a time over the coming hours. `wallet move <store> <node> now` moves it at once"
+                .to_owned(),
+        );
+        assert!(!said.contains('`') && !said.contains("wallet move"), "{said}");
+        assert_eq!(plain("too little".to_owned()), "too little");
+    }
+
+    #[test]
     fn activity_is_read_from_the_services_answer() {
         let ok = rpc::parse(
             r#"{"items":[
@@ -483,7 +613,8 @@ mod tests {
             {"kind":"unshielded","id":"cd","amount":50000000,"fee":1000,"height":40,"memo":"","state":"mined","to":"tnlz1home"},
             {"kind":"sent","id":"ef","amount":300000000,"fee":1000,"height":10,"memo":"","state":"dropped","to":"9f2c"},
             {"kind":"mined","id":"reward-35","amount":2327500000,"fee":0,"height":35,"memo":"","state":"waiting","ripens_at":56},
-            {"kind":"received","id":"12","amount":100000000,"fee":0,"height":31,"memo":"Rent, December","state":"mined"}]}"#,
+            {"kind":"received","id":"12","amount":100000000,"fee":0,"height":31,"memo":"Rent, December","state":"mined"},
+            {"kind":"moved","id":"34","amount":99999000,"fee":1000,"height":30,"memo":"","state":"mined"}]}"#,
         )
         .expect("JSON");
         let entries = entries(&ok, "tnlz1home");
@@ -495,6 +626,7 @@ mod tests {
                 ("activity.kind.unshielded", 50_000_000, Some(40), true),
                 ("activity.kind.mined", 2_327_500_000, Some(35), false),
                 ("activity.kind.received", 100_000_000, Some(31), true),
+                ("activity.kind.moved", 1_000, Some(30), true),
             ]
         );
         assert_eq!(entries[3].memo, "Rent, December");

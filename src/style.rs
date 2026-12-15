@@ -1,7 +1,7 @@
-//! The look (the coin's design/style.md, taken from the site's stylesheet and the designs' screens): neutral black,
-//! greys from loud to quiet, one green accent for the coin and the one button that acts, red for errors only.
+//! The look, taken from the site's stylesheet: neutral black, greys from loud to quiet, one green accent for the coin
+//! and the one button that acts, red for errors only.
 
-use iced::widget::{button, container, qr_code, text_input};
+use iced::widget::{button, container, qr_code, text_input, toggler};
 use iced::{Background, Border, Color, Font, Theme, border, theme};
 
 /// The page's background.
@@ -39,6 +39,8 @@ pub const WARN: Color = Color::from_rgb8(0xff, 0x6a, 0x55);
 
 /// Body text.
 pub const SANS: Font = if cfg!(windows) { Font::with_name("Segoe UI") } else { Font::DEFAULT };
+/// Titles: the body's face, heavier.
+pub const BOLD: Font = Font { weight: iced::font::Weight::Semibold, ..SANS };
 /// Labels, figures, addresses and the 24 words.
 pub const MONO: Font = if cfg!(windows) { Font::with_name("Cascadia Mono") } else { Font::MONOSPACE };
 
@@ -101,7 +103,7 @@ pub fn plain(_: &Theme, status: button::Status) -> button::Style {
 pub fn choice(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let edge = if chosen {
-            INK
+            QUIET
         } else if status == button::Status::Hovered {
             EDGE2
         } else {
@@ -134,6 +136,14 @@ pub fn tile(_: &Theme, status: button::Status) -> button::Style {
         text_color: INK,
         border: Border { color: edge, width: 1.0, radius: 14.0.into() },
         ..button::Style::default()
+    }
+}
+
+/// The ring beside one of two ways: in the accent when that way is chosen.
+pub fn radio(chosen: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let color = if chosen { GREEN } else { EDGE2 };
+        container::Style { border: Border { color, width: 1.5, radius: 99.0.into() }, ..container::Style::default() }
     }
 }
 
@@ -212,4 +222,78 @@ pub fn paper(_: &Theme) -> container::Style {
 /// A QR code: dark cells on a light ground, the way every camera reads one.
 pub fn code(_: &Theme) -> qr_code::Style {
     qr_code::Style { cell: BG, background: INK }
+}
+
+/// A button inside a card: field grey, no edge until the pointer is on it.
+pub fn inside(_: &Theme, status: button::Status) -> button::Style {
+    let edge =
+        if matches!(status, button::Status::Hovered | button::Status::Pressed) { QUIET } else { Color::TRANSPARENT };
+    let text_color = if status == button::Status::Disabled { FAINT } else { INK };
+    button::Style {
+        background: Some(FIELD.into()),
+        text_color,
+        border: Border { color: edge, width: 1.0, radius: 99.0.into() },
+        ..button::Style::default()
+    }
+}
+
+/// The quiet button beside the one that acts: as tall, its corners the same.
+pub fn tall(_: &Theme, status: button::Status) -> button::Style {
+    let edge = if matches!(status, button::Status::Hovered | button::Status::Pressed) { QUIET } else { EDGE };
+    button::Style {
+        background: Some(CARD.into()),
+        text_color: INK,
+        border: Border { color: edge, width: 1.0, radius: 12.0.into() },
+        ..button::Style::default()
+    }
+}
+
+/// A switch: the accent's quiet form with a white knob when on.
+pub fn switch(_: &Theme, status: toggler::Status) -> toggler::Style {
+    let on =
+        matches!(status, toggler::Status::Active { is_toggled: true } | toggler::Status::Hovered { is_toggled: true });
+    toggler::Style {
+        background: if on { QUIET } else { FIELD }.into(),
+        background_border_width: 1.0,
+        background_border_color: if on { QUIET } else { EDGE2 },
+        foreground: if on { Color::WHITE } else { DIM }.into(),
+        foreground_border_width: 0.0,
+        foreground_border_color: Color::TRANSPARENT,
+        text_color: None,
+        border_radius: None,
+        padding_ratio: 0.1,
+    }
+}
+
+/// One of the 24 words in its box: edged in the accent while typed in, in red when no wallet uses the word.
+pub fn boxed(edge: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(CARD.into()),
+        border: Border { color: edge, width: 1.0, radius: 10.0.into() },
+        ..container::Style::default()
+    }
+}
+
+/// A square of one colour with small round corners: an icon's ground, a thread's cell, a path's box.
+pub fn block(colour: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(colour.into()),
+        border: border::rounded(radius),
+        ..container::Style::default()
+    }
+}
+
+/// A dialog over the screen.
+pub fn dialog(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(0x13, 0x15, 0x13).into()),
+        border: Border { color: EDGE2, width: 1.0, radius: 22.0.into() },
+        text_color: Some(INK),
+        ..container::Style::default()
+    }
+}
+
+/// The dark veil a dialog lies on.
+pub fn veil(_: &Theme) -> container::Style {
+    container::Style { background: Some(Color::from_rgba8(6, 6, 6, 0.78).into()), ..container::Style::default() }
 }

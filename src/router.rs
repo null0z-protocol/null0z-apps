@@ -1,6 +1,6 @@
-//! The private network (the coin's docs/network.md; null0z-design `network.html`): the coin's NLZ Router,
-//! `nlz-router`, beside this program, started with `--browser`, so that once it is connected it opens a browser of
-//! its own set to use it; and what it prints of itself.
+//! The private network (the coin's docs/network.md): the coin's NLZ Router, `nlz-router`, beside this program, started
+//! with `--browser`, so that once it is connected it opens a browser of its own set to use it; and what it prints of
+//! itself.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};

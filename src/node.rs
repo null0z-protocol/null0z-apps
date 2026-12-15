@@ -1,28 +1,42 @@
-//! Run a node (the coin's design/usability.md, "Separate programs underneath"): the coin's `node` program, beside
-//! this one, started as `start` starts it, on the same folder and setting files (`run`, `port`, `relay`, `listed`,
-//! `threads`, `fast`, `rewards`), its log written to `node.log`, begun afresh at each start; and what that log
-//! says of it.
+//! Run a node: the coin's `node` program, beside this one, started as `start` starts it, on the same folder and setting
+//! files (`run`, `port`, `relay`, `listed`, `threads`, `fast`, `rewards`), its log written to `node.log`, begun afresh
+//! at each start; and what that log says of it.
 
 use std::fs;
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// What a miner of this computer earns a block before the first halving: the subsidy, 25 NLZ, less the treasury's
 /// 6.9% (`money::reward`).
 pub const REWARD: u64 = 2_327_500_000;
 
-/// The port this computer's node listens on: the one `start` last used (its file `port`), else 18444.
+/// The port this computer's node listens on: the one `start` last used (its file `port`), else the public test
+/// network's, 18445, as `start-public` uses.
 pub fn port(folder: &Path) -> u16 {
-    fs::read_to_string(folder.join("port")).ok().and_then(|port| port.trim().parse().ok()).unwrap_or(18444)
+    fs::read_to_string(folder.join("port")).ok().and_then(|port| port.trim().parse().ok()).unwrap_or(18445)
+}
+
+/// The first of `port` and the fifteen after it that no program here holds, so a second node on this computer
+/// (`start-public`, say) does not stop this one; `None` if all are taken.
+pub fn free(port: u16) -> Option<u16> {
+    (port..port.saturating_add(16)).find(|&port| TcpListener::bind(("0.0.0.0", port)).is_ok())
 }
 
 /// Starts the node, mining if `mine`, below normal priority and with no window, and records Run a node's choice
-/// in `run` so `start` and the next run of the app start the same.
-pub fn start(folder: &Path, mine: bool) -> Result<Child, String> {
+/// in `run` so `start` and the next run of the app start the same. Gives the node and the port it listens on,
+/// the next free one if `port`'s is taken.
+pub fn start(folder: &Path, mine: bool) -> Result<(Child, u16), String> {
     let file = |name: &str| folder.join(name);
+    let asked = port(folder);
+    let port = free(asked).ok_or_else(|| crate::words::said("node.taken", &[("port", &asked.to_string())]))?;
     let beside = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("node");
-    let mut node = Command::new(beside.with_extension(std::env::consts::EXE_EXTENSION));
-    node.arg(file("chain")).arg(format!("0.0.0.0:{}", port(folder)));
+    let program = beside.with_extension(std::env::consts::EXE_EXTENSION);
+    let held = ends_with_input(&program);
+    let mut node = Command::new(program);
+    node.arg(file("chain")).arg(format!("0.0.0.0:{port}"));
+    node.args(held.then_some("--until-input-ends"));
     let relay = fs::read_to_string(file("relay")).unwrap_or_default();
     match relay.split_whitespace().next() {
         Some(place) => node.args(["--relay", place]),
@@ -32,9 +46,8 @@ pub fn start(folder: &Path, mine: bool) -> Result<Child, String> {
     if mine {
         let rewards = Some(file("rewards")).filter(|rewards| rewards.exists());
         node.arg("--mine").arg(rewards.unwrap_or_else(|| file("address")));
-        let threads = fs::read_to_string(file("threads")).ok().and_then(|n| n.trim().parse::<u16>().ok());
-        if let Some(threads) = threads.filter(|&n| n > 1) {
-            node.args(["--threads", &threads.to_string()]);
+        if threads(folder) > 1 {
+            node.args(["--threads", &threads(folder).to_string()]);
         }
         node.args(file("fast").exists().then_some("--fast"));
     }
@@ -42,23 +55,49 @@ pub fn start(folder: &Path, mine: bool) -> Result<Child, String> {
     // A log begun afresh: the last run's height and peers are not this one's, and the node is silent while it
     // reads its chain.
     let log = fs::File::create(file("node.log")).map_err(|e| e.to_string())?;
-    node.stdin(Stdio::null()).stdout(log).stderr(Stdio::null());
+    node.stdin(if held { Stdio::piped() } else { Stdio::null() }).stdout(log).stderr(Stdio::null());
     // Below normal priority, as `start` runs it, and no console window of its own.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut node, 0x4000 | 0x0800_0000);
     let child = node.spawn().map_err(|e| e.to_string())?;
     fs::write(file("run"), if mine { "miner" } else { "node" }).map_err(|e| e.to_string())?;
-    Ok(child)
+    Ok((child, port))
 }
 
 /// Stops the node and records that Run a node is off.
 pub fn stop(folder: &Path, node: &mut Child) -> Result<(), String> {
-    node.kill().and_then(|()| node.wait()).map_err(|e| e.to_string())?;
+    end(node);
     fs::write(folder.join("run"), "off").map_err(|e| e.to_string())
 }
 
-/// What the node's log says last: its height and peers (the line `chain height <h>, ..., <p> peers`), its hash
-/// rate over the last minute (`miner speed 10s/60s/15m <a> <b> <c> H/s, ...`), and the blocks it found.
+/// Ends the node: a node started with `--until-input-ends` is told by its input closing, saves its chain and ends
+/// (about a second; up to a minute is waited on a large chain), then ended outright, as Ctrl+C would; one that cannot
+/// be told is ended outright at once.
+pub fn end(node: &mut Child) {
+    if node.stdin.take().is_some() {
+        let until = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < until && matches!(node.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let _ = node.kill();
+    let _ = node.wait();
+}
+
+/// Whether the node `program` stops cleanly when its input closes (`--until-input-ends`): its usage, which it says
+/// when given nothing, names it. A node from before the flag would take it for a peer.
+fn ends_with_input(program: &Path) -> bool {
+    let mut asked = Command::new(program);
+    asked.stdin(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut asked, 0x0800_0000);
+    asked
+        .output()
+        .is_ok_and(|said| [said.stdout, said.stderr].concat().windows(18).any(|word| word == b"--until-input-ends"))
+}
+
+/// What the node's log says: its height and peers (the line `chain height <h>, ..., <p> peers`), its hash rate over
+/// the last minute (`miner speed 10s/60s/15m <a> <b> <c> H/s, ...`), the blocks it found, and when.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     /// The chain's height.
@@ -69,34 +108,78 @@ pub struct Seen {
     pub rate: Option<u64>,
     /// Blocks it found, in this log.
     pub found: u64,
+    /// The rate at each minute of the last hour, oldest first.
+    pub rates: Vec<u64>,
+    /// The seconds this computer takes to find a block alone, at its rate.
+    pub alone: Option<u64>,
+    /// The time of day the log began, `07:15`.
+    pub since: Option<String>,
+    /// The time of day it last found a block.
+    pub last: Option<String>,
+    /// The latest blocks, newest first: the height, the time of day the node had it, and whether it found it.
+    pub blocks: Vec<(u64, String, bool)>,
 }
 
-/// Reads `log`, a node's output.
+/// Reads `log`, a node's output, each line `[hh:mm:ss] part  text`.
 pub fn seen(log: &str) -> Seen {
     let mut seen = Seen::default();
     for line in log.lines() {
+        let time = line.strip_prefix('[').and_then(|line| line.get(..5)).unwrap_or_default();
+        if seen.since.is_none() && !time.is_empty() {
+            seen.since = Some(time.to_owned());
+        }
         if let Some(rest) = line.split_once("chain  height ").map(|(_, rest)| rest) {
             seen.height = rest.split(',').next().and_then(|height| height.trim().parse().ok());
             seen.peers = rest.rsplit(", ").next().and_then(|peers| peers.split_whitespace().next()?.parse().ok());
+            let alone = rest.split_once("(about ").and_then(|(_, alone)| alone.split_whitespace().next()?.parse().ok());
+            seen.alone = alone.or(seen.alone);
+            // The line's height is the next block's: the last one made is the one before.
+            if let Some(block) = seen.height.and_then(|height| height.checked_sub(1))
+                && seen.blocks.first().is_none_or(|(last, ..)| *last != block)
+            {
+                seen.blocks.insert(0, (block, time.to_owned(), false));
+            }
         } else if let Some(rest) = line.split_once("speed 10s/60s/15m ").map(|(_, rest)| rest) {
             seen.rate = rest.split_whitespace().nth(1).and_then(|rate| rate.parse().ok());
+            seen.rates.extend(seen.rate);
             // The miner's own count, since the node started, which outlasts the part of the log read.
             let found = rest.rsplit(", ").next().and_then(|found| found.split_whitespace().next()?.parse().ok());
             seen.found = seen.found.max(found.unwrap_or(0));
-        } else if line.contains("found block ") {
+        } else if let Some(rest) = line.split_once("found block ").map(|(_, rest)| rest) {
             seen.found += 1;
+            seen.last = Some(time.to_owned());
+            let block = rest.split(',').next().and_then(|block| block.trim().parse::<u64>().ok());
+            match seen.blocks.iter_mut().find(|(known, ..)| Some(*known) == block) {
+                Some(known) => known.2 = true,
+                None => seen.blocks.extend(block.map(|block| (block, time.to_owned(), true))),
+            }
         }
     }
+    seen.blocks.sort_by_key(|block| std::cmp::Reverse(block.0));
+    seen.blocks.truncate(4);
+    let hour = seen.rates.len().saturating_sub(60);
+    seen.rates.drain(..hour);
     seen
 }
 
-/// The end of the node's log, enough for its last status lines.
+/// How many threads mine, from the file `threads`: one unless it says more.
+pub fn threads(folder: &Path) -> u16 {
+    fs::read_to_string(folder.join("threads")).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(1).max(1)
+}
+
+/// The end of the node's log, enough for its last status lines, under the time on its first line, which says since
+/// when the node runs.
 pub fn tail(folder: &Path) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let mut text = Vec::new();
     if let Ok(mut log) = fs::File::open(folder.join("node.log")) {
         let len = log.metadata().map_or(0, |meta| meta.len());
-        let _ = log.seek(SeekFrom::Start(len.saturating_sub(64 * 1024)));
+        let from = len.saturating_sub(64 * 1024);
+        if from > 0 {
+            let _ = log.by_ref().take(10).read_to_end(&mut text);
+            text.push(b'\n');
+        }
+        let _ = log.seek(SeekFrom::Start(from));
         let _ = log.read_to_end(&mut text);
     }
     String::from_utf8_lossy(&text).into_owned()
@@ -112,6 +195,18 @@ mod tests {
                    [23:46:39] chain  height 24, difficulty 36 (about 0 s a block alone), 0 tx waiting, 3 peers\n\
                    [23:46:41] block  found block 25, the reward to this wallet (25 since the start)\n\
                    [23:47:00] miner  speed 10s/60s/15m 590 588 560 H/s, max 610 H/s, 2 blocks found\n";
-        assert_eq!(seen(log), Seen { height: Some(24), peers: Some(3), rate: Some(588), found: 2 });
+        let read = seen(log);
+        assert_eq!((read.height, read.peers, read.rate, read.found), (Some(24), Some(3), Some(588), 2));
+        assert_eq!((read.rates, read.alone), (vec![588], Some(0)));
+        assert_eq!((read.since.as_deref(), read.last.as_deref()), (Some("23:46"), Some("23:46")));
+        let at = |time: &str| time.to_owned();
+        assert_eq!(read.blocks, [(25, at("23:46"), true), (23, at("23:46"), true)]);
+    }
+
+    #[test]
+    fn a_port_taken_moves_to_the_next_free_one() {
+        let held = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert!(free(port).is_some_and(|free| free > port && free < port + 16));
     }
 }

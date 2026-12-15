@@ -10,12 +10,18 @@ name = "null0z"
 path = "src/main.rs"
 
 [dependencies]
-# The window and its widgets (design/usability.md in the coin, "The desktop app's toolkit"): software rendering,
-# so no graphics driver is needed; SVG for the 1.8-stroke icons; a QR code for Receive; X11 and Wayland on Linux.
+# The window and its widgets: software rendering, so no graphics driver is needed; SVG for the 1.8-stroke icons; a QR
+# code for Receive; X11 and Wayland on Linux.
 # The JSON `wallet serve` speaks, read and written as the service itself does: the coin's own crate, by path, the one
 # the app links (it holds no key or circuit, only JSON and the node's cookie, which the app does not use).
 rpc = { version = "0.1.0", path = "../coin/crates/rpc" }
 iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "svg", "qr_code", "thread-pool", "x11", "wayland", "crisp"] }
+
+[target.'cfg(windows)'.dependencies]
+# The app's icon in the notification area, with Open and Quit, where closing the window leaves it with its node: a
+# safe wrapper over the shell's Shell_NotifyIconW, which windows-sys under winit offers only as unsafe calls. No
+# default features, so no GTK backend; it brings muda (its menu), keyboard-types and crossbeam-channel.
+tray-icon = { version = "=0.28.0", default-features = false }
 
 [dev-dependencies]
 # Screens drawn headless in tests, to images, with no window opened.

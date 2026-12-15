@@ -4,6 +4,8 @@ The Null0z desktop app: a wallet first, and a node and NLZ Router beside it, for
 
 Issues and pull requests go to [null0z-protocol/null0z](https://github.com/null0z-protocol/null0z).
 
+It builds with [null0z](https://github.com/null0z-protocol/null0z) cloned beside it in a folder named `coin` (see Building).
+
 ## What it does
 
 - The first run makes or restores a wallet and seals its 24 words under a passphrase; each run after opens with
