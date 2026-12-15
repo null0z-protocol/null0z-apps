@@ -86,7 +86,9 @@ impl App {
             .size(22)
             .style(style::switch)
             .on_toggle(|on| if on { Message::Asking(true) } else { Message::Stop });
-        let reads = if runs {
+        // This computer's only once the service reads from it: started beside it, or turned to it since.
+        let own = self.service.as_ref().is_some_and(|service| service.reads_own(self.port()));
+        let reads = if runs && own {
             "settings.reads.own"
         } else if self.folder.join("store").with_extension("relays").exists() {
             "settings.reads.other"
@@ -119,10 +121,12 @@ impl App {
         .style(style::inside)
         .padding([9, 18])
         .on_press(Message::Folder);
-        let path = container(text(self.folder.display().to_string()).font(style::MONO).size(13))
-            .style(style::block(style::FIELD, 12.0))
-            .padding([12, 14])
-            .width(Length::Fill);
+        let path = container(
+            text(self.folder.display().to_string()).font(style::MONO).size(13).wrapping(text::Wrapping::Glyph),
+        )
+        .style(style::block(style::FIELD, 12.0))
+        .padding([12, 14])
+        .width(Length::Fill);
         let data = column![
             row![text(held).font(style::MONO).size(11).color(style::DIM).width(Length::Fill), open]
                 .align_y(Alignment::Center),
@@ -132,11 +136,27 @@ impl App {
         let minutes = |idle: u64| said("settings.min", &[("n", &idle.to_string())]);
         let idle = |idle: u64| way(self.kept.idle == idle, minutes(idle), Message::IdleFor(idle));
         let lock = container(row![idle(2), idle(5), idle(10)]).style(style::track).padding(3);
-        let wallet = column![
-            cap("settings.wallet"),
-            row![text(word("settings.lock")).color(style::HEAD).width(Length::Fill), lock].align_y(Alignment::Center),
-        ]
-        .spacing(14);
+        let change = button(text(word("settings.pass.change")).size(14))
+            .style(style::inside)
+            .padding([9, 18])
+            .on_press(Message::Changing(true));
+        let changed = self.changing.1.then(|| text(word("settings.pass.changed")).size(13).color(style::GREEN));
+        let passphrase = row![text(word("first.pass.one")).color(style::HEAD).width(Length::Fill)]
+            .push(changed)
+            .push(change)
+            .spacing(12)
+            .align_y(Alignment::Center);
+        let wallet = column![cap("settings.wallet")]
+            .push(self.can("change-passphrase").then_some(passphrase))
+            .push(self.can("change-passphrase").then(rule))
+            .push(
+                row![
+                    text(word("settings.lock")).color(style::HEAD).wrapping(text::Wrapping::None).width(Length::Fill),
+                    lock
+                ]
+                .align_y(Alignment::Center),
+            )
+            .spacing(14);
         let card = |inside| container(inside).style(style::card).padding(24).width(Length::Fill);
         row![
             column![card(computer)].width(Length::Fill),
@@ -144,5 +164,32 @@ impl App {
         ]
         .spacing(24)
         .into()
+    }
+
+    /// The dialog that changes the passphrase: the one the wallet has, then the new one twice.
+    pub fn changing(&self) -> Element<'_, Message> {
+        let close = button(icon("x", 18.0, style::INK))
+            .style(style::inside)
+            .width(40)
+            .height(40)
+            .padding(10)
+            .on_press(Message::Changing(false));
+        let no =
+            button(text(word("run.ask.no"))).style(style::tall).padding([14, 22]).on_press(Message::Changing(false));
+        let yes = button(text(word("settings.pass.go")).font(style::BOLD))
+            .style(style::act)
+            .padding([14, 24])
+            .on_press_maybe(self.busy.is_none().then_some(Message::Next));
+        let title = text(word("settings.pass.title")).size(20).font(style::BOLD).color(style::HEAD);
+        let dialog = column![
+            row![title.width(Length::Fill), close].align_y(Alignment::Center),
+            self.secret("settings.pass.now", 0, None),
+            self.secret("settings.pass.new", 1, None),
+            self.secret("first.pass.two", 2, None),
+        ]
+        .push(self.error.clone().map(|error| text(error).size(13).color(style::WARN)))
+        .push(row![space().width(Length::Fill), no, yes].spacing(12))
+        .spacing(20);
+        container(dialog).style(style::dialog).padding(28).max_width(544).into()
     }
 }

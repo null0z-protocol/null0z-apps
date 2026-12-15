@@ -215,7 +215,8 @@ impl App {
             figure("mining.pace", pace, &unit, word("mining.pace.note").to_owned()),
         ]
         .spacing(16)
-        .height(140);
+        // Room for a caption on two lines, which a narrow window makes of it.
+        .height(164);
         let most = std::thread::available_parallelism().map_or(1, |most| u16::try_from(most.get()).unwrap_or(u16::MAX));
         let threads = self.kept.threads.min(most);
         let stepper = row![
@@ -261,6 +262,24 @@ impl App {
         ]
         .spacing(24)
         .into()
+    }
+
+    /// Since when the node runs, at which port, and the button that stops it.
+    fn node_run(&self) -> Column<'_, Message> {
+        let since =
+            self.node.2.since.as_ref().map(|time| text(said("node.running", &[("time", time)])).color(style::HEAD));
+        let stop =
+            button(row![icon("stop", 18.0, style::INK), text(word("node.stop"))].spacing(8).align_y(Alignment::Center))
+                .style(style::inside)
+                .padding([9, 18])
+                .on_press(Message::Stop);
+        let moved = self.moved.map(|(asked, port)| {
+            note(&said("node.moved", &[("asked", &asked.to_string()), ("port", &port.to_string())]))
+        });
+        // The port the node took, which is the next free one where the asked one was held.
+        let port =
+            text(said("node.port", &[("port", &self.port().to_string())])).font(style::MONO).size(12).color(style::DIM);
+        column![].push(since).push(port).push(stop).push(note(word("node.stop.note"))).push(moved).spacing(14)
     }
 
     /// Node, while one runs: how far it is, its figures, the latest blocks, and the button that stops it.
@@ -316,7 +335,8 @@ impl App {
             figure("mining.found", grouped(seen.found), "", last),
         ]
         .spacing(16)
-        .height(140);
+        // Room for a caption on two lines, which a narrow window makes of it.
+        .height(164);
         let cell = |said: String, colour| text(said).color(colour).width(Length::Fill);
         let blocks = seen.blocks.iter().flat_map(|(block, time, own)| {
             let by = word(if *own { "node.by.own" } else { "node.by.other" });
@@ -344,16 +364,7 @@ impl App {
         ]
         .push(none)
         .spacing(8);
-        let since = seen.since.as_ref().map(|time| text(said("node.running", &[("time", time)])).color(style::HEAD));
-        let stop =
-            button(row![icon("stop", 18.0, style::INK), text(word("node.stop"))].spacing(8).align_y(Alignment::Center))
-                .style(style::inside)
-                .padding([9, 18])
-                .on_press(Message::Stop);
-        let moved = self.moved.map(|(asked, port)| {
-            note(&said("node.moved", &[("asked", &asked.to_string()), ("port", &port.to_string())]))
-        });
-        let run = column![].push(since).push(stop).push(note(word("node.stop.note"))).push(moved).spacing(14);
+        let run = self.node_run();
         column![]
             .push(catching)
             .push(figures)

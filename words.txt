@@ -175,6 +175,8 @@ home.ready: Ready
 home.recent: Recent activity
 home.renewing: Moving {amount} NLZ from an older pool. Payments wait until it is done.
 home.unreachable: The wallet cannot reach a node on the network. Check that this computer is online; it keeps trying.
+locked.forgot.other: These are not this wallet's 24 words.
+locked.forgot: Forgot it? Restore from your 24 words
 locked.lead: Type your passphrase to open it.
 locked.node: If this computer runs a node, the node keeps running while the wallet is locked.
 locked.open: Open
@@ -267,6 +269,7 @@ node.height: Chain height
 node.moved: Port {asked} is taken, so this node listens on {port}.
 node.peers.note: Computers linked to this one
 node.peers: Peers
+node.port: Port {port}
 node.rate.off: Not mining
 node.rate: Mining rate
 node.recent.none: No block yet since the node started.
@@ -276,11 +279,19 @@ node.stop.note: Stopping also stops mining.
 node.stop: Stop the node
 node.taken: Port {port} and the fifteen after it are taken.
 node.up: Up to date
+receive.ask.amount: 0.0000
+receive.ask.memo: What it is for
+receive.ask.note: The request asks for this amount.
+receive.ask: Ask for an amount
 receive.copy: Copy address
 receive.full: Show the full address
+receive.new.none: This wallet has given out all its addresses.
+receive.new: New address
 receive.private.title: Private address
 receive.public.note: Payments to this address arrive in your public balance. Anyone can see them.
 receive.public.title: Public address
+receive.request.copy: Copy request
+receive.request: Payment request
 run.ask.no: Not now
 run.ask.title: What should this computer do?
 run.ask.yes: Start the node
@@ -343,6 +354,12 @@ settings.min: {n} min
 settings.network.note: The test network is for trying things out. Its NLZ cannot be used on the main network.
 settings.network.test: Test
 settings.network: Network
+settings.pass.change: Change
+settings.pass.changed: Changed
+settings.pass.go: Change passphrase
+settings.pass.new: New passphrase
+settings.pass.now: Current passphrase
+settings.pass.title: Change passphrase
 settings.reads.direct: A node on the network
 settings.reads.other: A node on the network, through relays
 settings.reads.own: This computer's node

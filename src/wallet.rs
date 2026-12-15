@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
@@ -139,9 +139,10 @@ fn program() -> Result<Command, String> {
 pub struct Service {
     /// Which service this is, so an event of one that ended is not taken for the next one's.
     pub run: u64,
-    /// The node it follows, fixed when it starts.
-    pub node: String,
-    input: Mutex<ChildStdin>,
+    /// The nodes it reads the chain from, the first one first: as it was started, or as `use_node` had it since.
+    nodes: Mutex<String>,
+    /// Its input and its process: what ending it takes.
+    ending: Arc<Ending>,
     /// The requests not yet answered, by id.
     asked: Arc<Mutex<HashMap<u64, mpsc::Sender<Answer>>>>,
     next: AtomicU64,
@@ -149,6 +150,39 @@ pub struct Service {
     /// How many times it has read the chain to its end, and how many it had when the wallet was last opened.
     followed: Arc<AtomicU64>,
     opened: AtomicU64,
+}
+
+/// The service's input, closed to end it, and its process, ended outright if it has not left soon after.
+#[derive(Debug)]
+struct Ending {
+    input: Mutex<Option<ChildStdin>>,
+    child: Mutex<Child>,
+}
+
+impl Ending {
+    /// Ends the service: its input closed, on which it wipes what it holds and leaves; two seconds for it to do
+    /// so, in which a payment being sent finishes its write; then the process ended, so none outlives the app with
+    /// a wallet open. The store and the words are each written to a new file and renamed, so ending it mid-write
+    /// leaves the old file or the new one whole.
+    fn leave(&self) {
+        drop(held(&self.input).take());
+        let mut child = held(&self.child);
+        let until = Instant::now() + Duration::from_secs(2);
+        while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // An error here means it left already.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+impl Drop for Service {
+    /// A service let go while the app runs on is ended on a thread of its own, so nothing waits for it.
+    fn drop(&mut self) {
+        let ending = Arc::clone(&self.ending);
+        std::thread::spawn(move || ending.leave());
+    }
 }
 
 /// The service's answer: its `ok` object, or its refusal.
@@ -250,13 +284,12 @@ impl Service {
             // Each request still waiting is answered by its sender's drop.
             held(&waiting).clear();
             let _ = tell.send(Event::Ended);
-            let _ = child.wait();
         });
         let events = Arc::new(Mutex::new(events));
         Ok(Self {
             run: RUNS.fetch_add(1, Ordering::Relaxed),
-            node,
-            input: Mutex::new(input),
+            nodes: Mutex::new(node),
+            ending: Arc::new(Ending { input: Mutex::new(Some(input)), child: Mutex::new(child) }),
             asked,
             next: 1.into(),
             events,
@@ -291,10 +324,35 @@ impl Service {
         line.0.push_str("}\n");
         let (to, answered) = mpsc::channel();
         held(&self.asked).insert(id, to);
-        let mut input = held(&self.input);
-        input.write_all(line.0.as_bytes()).and_then(|()| input.flush()).map_err(|_| Refusal::ended())?;
+        let mut input = held(&self.ending.input);
+        let written = input.as_mut().map(|input| input.write_all(line.0.as_bytes()).and_then(|()| input.flush()));
         drop(input);
+        if !matches!(written, Some(Ok(()))) {
+            held(&self.asked).remove(&id);
+            return Err(Refusal::ended());
+        }
         answered.recv().unwrap_or_else(|_| Err(Refusal::ended()))
+    }
+
+    /// The nodes it reads the chain from, the first one first.
+    pub fn nodes(&self) -> String {
+        held(&self.nodes).clone()
+    }
+
+    /// Whether it reads from this computer's node, at `port`, before any other.
+    pub fn reads_own(&self, port: u16) -> bool {
+        held(&self.nodes).split(',').next() == Some(&own(port))
+    }
+
+    /// Ends the service and waits until its process is gone: what Quit does, since the app leaves right after.
+    pub fn stop(&self) {
+        self.ending.leave();
+    }
+
+    /// Whether the service's process has left.
+    #[cfg(test)]
+    pub fn left(&self) -> bool {
+        !matches!(held(&self.ending.child).try_wait(), Ok(None))
     }
 
     /// Where its events are taken from, one at a time, without holding the service itself.
@@ -405,11 +463,79 @@ pub fn balances(service: &Service) -> Result<Balances, Refusal> {
     })
 }
 
-/// The wallet's first private address and its first public one.
-pub fn addresses(service: &Service) -> Result<(String, String), Refusal> {
+/// This computer's node at `port`, as the wallet takes a node's place.
+fn own(port: u16) -> String {
+    format!("127.0.0.1:{port}")
+}
+
+/// The wallet's own private address and public one, the first of each: where a move and mining pay.
+pub fn first(service: &Service) -> Result<(String, String), Refusal> {
+    service.ask("addresses", &[]).map(|ok| pair(&ok, 0))
+}
+
+/// The newest private address given out and the public one beside it: the first of each until New address is used,
+/// and always from a wallet that does not say which it gave last.
+pub fn newest(service: &Service) -> Result<(String, String), Refusal> {
     let ok = service.ask("addresses", &[])?;
-    let first = |key| ok.get(key).param(0).get("whole").text().unwrap_or_default().to_owned();
-    Ok((first("private"), first("public")))
+    let given = ok.get("given").number().and_then(|given| usize::try_from(given).ok());
+    Ok(pair(&ok, given.unwrap_or(0)))
+}
+
+/// The private and the public address at `at` of an `addresses` answer.
+fn pair(ok: &Json, at: usize) -> (String, String) {
+    let whole = |key| ok.get(key).param(at).get("whole").text().unwrap_or_default().to_owned();
+    (whole("private"), whole("public"))
+}
+
+/// The calls the wallet program answers, locked or not; none from one too old to say.
+pub fn calls(service: &Service) -> Vec<String> {
+    let Ok(ok) = service.ask("calls", &[]) else { return Vec::new() };
+    let Json::List(calls) = ok.get("calls") else { return Vec::new() };
+    calls.iter().filter_map(|call| call.text().map(str::to_owned)).collect()
+}
+
+/// `calls` for a folder whose wallet is locked, asked of a service started for the question alone.
+pub fn calls_at(folder: &Path) -> Vec<String> {
+    Service::start(folder).map_or_else(
+        |_| Vec::new(),
+        |service| {
+            let calls = calls(&service);
+            service.stop();
+            calls
+        },
+    )
+}
+
+/// Has the wallet read the chain from this computer's node, at `port`, before the others.
+pub fn use_node(service: &Service, port: u16) -> Result<(), Refusal> {
+    let node = own(port);
+    service.ask("use-node", &[("node", Value::Text(&node))])?;
+    let mut nodes = held(&service.nodes);
+    let rest = nodes.split(',').filter(|other| *other != node).map(str::to_owned);
+    *nodes = std::iter::once(node.clone()).chain(rest).collect::<Vec<_>>().join(",");
+    Ok(())
+}
+
+/// The next of the wallet's addresses not given out yet, private and public.
+pub fn new_address(service: &Service) -> Result<(String, String), Refusal> {
+    let ok = service.ask("new-address", &[])?;
+    let whole = |key| ok.get(key).get("whole").text().unwrap_or_default().to_owned();
+    Ok((whole("private"), whole("public")))
+}
+
+/// A payment request for `address` as text, asking for `amount` units and carrying `memo` where they are given.
+pub fn request(service: &Service, address: &str, amount: Option<u64>, memo: &str) -> Result<String, Refusal> {
+    let mut fields = vec![("address", Value::Text(address))];
+    fields.extend(amount.map(|amount| ("amount", Value::Number(amount))));
+    fields.extend((!memo.is_empty()).then_some(("memo", Value::Text(memo))));
+    let ok = service.ask("request", &fields)?;
+    Ok(ok.get("text").text().unwrap_or_default().to_owned())
+}
+
+/// The words sealed again under `new`, if `passphrase` is the one they are under.
+pub fn change(service: &Service, passphrase: &Secret, new: &Secret) -> Result<(), Refusal> {
+    let fields = [("passphrase", Value::Text(&passphrase.0)), ("new", Value::Text(&new.0))];
+    service.ask("change-passphrase", &fields).map(|_| ())
 }
 
 /// The fee a payment of `amount` to `to` would pay, or with `shield` a move of it into the private balance.
@@ -593,6 +719,40 @@ pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The calls of the wallet's release after 11, live, on a copy of a wallet's folder: it lists them while locked,
+    /// New address moves what Receive shows and not what a move pays, and it turns to this computer's node.
+    #[test]
+    #[ignore = "gives an address out in the folder; NULL0Z_LIVE, NULL0Z_PASS, the wallet beside the test"]
+    fn calls_live() {
+        let folder = PathBuf::from(std::env::var("NULL0Z_LIVE").expect("NULL0Z_LIVE"));
+        let known = calls_at(&folder);
+        for call in ["change-passphrase", "restore", "new-address", "request", "touch", "use-node"] {
+            assert!(known.iter().any(|known| known == call), "{call}");
+        }
+        let service = Service::start(&folder).expect("the service");
+        let passphrase = Secret(std::env::var("NULL0Z_PASS").expect("NULL0Z_PASS"));
+        service.ask("unlock", &[("passphrase", Value::Text(&passphrase.0))]).expect("unlocked");
+        service.ask("touch", &[]).expect("touched");
+        let before = first(&service).expect("the first");
+        let given = new_address(&service).expect("a new address");
+        assert_eq!(newest(&service).expect("the newest"), given);
+        assert_eq!(first(&service).expect("the first"), before);
+        assert!(given != before && !given.0.is_empty() && !given.1.is_empty());
+        assert!(!service.reads_own(18556));
+        use_node(&service, 18556).expect("turned");
+        assert!(service.reads_own(18556) && !service.reads_own(18555));
+        service.stop();
+        assert!(service.left());
+    }
+
+    /// The newest address is the one `given` names; a wallet that does not name one shows the first.
+    #[test]
+    fn the_address_given_last_is_the_newest() {
+        let ok = r#"{"private":[{"whole":"a"},{"whole":"b"}],"public":[{"whole":"c"},{"whole":"d"}],"given":1}"#;
+        let ok = rpc::parse(ok).expect("an answer");
+        assert_eq!((pair(&ok, 0).0, pair(&ok, 1)), ("a".to_owned(), ("b".to_owned(), "d".to_owned())));
+    }
 
     #[test]
     fn no_refusal_names_the_wallet_program_s_commands() {

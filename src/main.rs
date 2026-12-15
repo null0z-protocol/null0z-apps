@@ -238,6 +238,20 @@ enum Message {
     Topic(usize),
     /// Show the passphrase as typed, or hide it again.
     Reveal,
+    /// The calls the wallet program answers.
+    Calls(Vec<String>),
+    /// The passphrase forgotten: on to the 24 words, which seal under a new one.
+    Forgot,
+    /// The dialog that changes the passphrase, opened or closed.
+    Changing(bool),
+    /// Whether the passphrase was changed, or why not.
+    Changed(Result<(), String>),
+    /// The next address not given out yet, asked for.
+    NewAddress,
+    /// A payment request's text for the amount and memo typed, or why there is none.
+    Requested((String, String, bool), Result<String, Refusal>),
+    /// A suggested word pressed, for the Restore box it was offered for.
+    Suggested(usize, &'static str),
     /// Open the app's folder.
     Folder,
     /// The folder's size in bytes.
@@ -367,6 +381,20 @@ struct App {
     revealed: bool,
     /// The Restore box last typed in, whose word is suggested.
     typing: usize,
+    /// The box of the check whose word did not match, until something is typed.
+    missed: Option<usize>,
+    /// The calls the wallet program answers: what needs one it lacks is not shown.
+    calls: Vec<String>,
+    /// When the wallet was last told that a person is at the app.
+    told: std::time::Instant,
+    /// The service last asked to read from this computer's node, and the node's port: asked once for each.
+    turned: Option<(u64, u16)>,
+    /// Whether Restore was reached from the locked screen, for a passphrase forgotten.
+    forgot: bool,
+    /// Whether the dialog that changes the passphrase is open, and whether it was just changed.
+    changing: (bool, bool),
+    /// The payment request Receive shows for the amount typed, and its code where it fits one.
+    request: Option<(String, Option<qr_code::Data>)>,
     /// The folder's size in bytes, once counted.
     size: Option<u64>,
 }
@@ -388,6 +416,13 @@ impl App {
             before: None,
             revealed: false,
             typing: 0,
+            missed: None,
+            forgot: false,
+            changing: (false, false),
+            request: None,
+            calls: Vec::new(),
+            told: std::time::Instant::now(),
+            turned: None,
             size: None,
             folder,
             screen: if first { Screen::Setup } else { Screen::Locked },
@@ -428,7 +463,14 @@ impl App {
         let mut app = Self::new();
         app.tray = tray;
         let asks = app.tray_asks();
-        (app, asks)
+        // A locked wallet has no service yet: one is started for the question of what its program can do.
+        let folder = app.folder.clone();
+        let calls = if app.screen == Screen::Locked {
+            Task::perform(off(move || wallet::calls_at(&folder)), Message::Calls)
+        } else {
+            Task::none()
+        };
+        (app, Task::batch([asks, calls]))
     }
 
     /// A message with the next thing asked of the icon in the notification area.
@@ -465,6 +507,10 @@ impl App {
     /// A node the app started stops with it, saving its chain where it can (`node::end`), and so does NLZ Router;
     /// `run` still says the node was on, so the next run starts it again.
     fn end(&mut self) {
+        // The wallet's service first: no wallet stays open behind an app that has quit.
+        if let Some(service) = self.service.take() {
+            service.stop();
+        }
         if let Some(mut child) = self.node.0.take() {
             node::end(&mut child);
         }
@@ -481,6 +527,10 @@ impl App {
                 | Message::Watch
                 | Message::Idle
                 | Message::Price(_)
+                | Message::Calls(_)
+                | Message::Sized(_)
+                | Message::Changed(_)
+                | Message::Requested(..)
                 | Message::Priced(..)
                 | Message::Balance(_)
                 | Message::Renewed
@@ -498,6 +548,7 @@ impl App {
         );
         if !answer {
             self.touched = std::time::Instant::now();
+            self.touch();
         }
         let task = self.step(message);
         // A payment whose fields changed is priced once they rest half a second, so typing does not run the wallet
@@ -531,6 +582,7 @@ impl App {
             Message::Back => {
                 // Never back past words already shown: a new wallet's words are made once.
                 self.screen = match self.screen {
+                    Screen::Restore if self.forgot => Screen::Locked,
                     Screen::Check => Screen::Words,
                     Screen::Passphrase if self.new => Screen::Words,
                     Screen::Passphrase => Screen::Restore,
@@ -570,7 +622,10 @@ impl App {
             Message::Change => self.change(),
             Message::Direction(shielding) => self.shielding = shielding,
             Message::From(public) => self.public_pay.0 = public,
-            Message::Ask(asked) => self.asked = asked,
+            Message::Ask(asked) => {
+                self.asked = asked;
+                return self.request();
+            }
             Message::Listed(entries) => self.activity = (entries, self.activity.1, None),
             Message::Show(shown) => self.activity = (std::mem::take(&mut self.activity.0), shown, None),
             Message::Pick(at) => self.activity.2 = Some(at),
@@ -581,6 +636,7 @@ impl App {
             Message::Tray(Some(tray::Asked::Quit)) => return self.quit(),
             Message::Watch if self.node.0.is_some() => {
                 self.node.2 = node::seen(&node::tail(&self.folder));
+                self.turn();
                 return watch();
             }
             Message::Watch => self.watched = false,
@@ -675,6 +731,53 @@ impl App {
             }
             Message::Topic(topic) => self.topic = topic,
             Message::Reveal => self.revealed = !self.revealed,
+            Message::Calls(ref calls) => self.calls.clone_from(calls),
+            Message::Forgot => {
+                (self.screen, self.new, self.forgot) = (Screen::Restore, false, true);
+                self.clear();
+            }
+            Message::Changing(open) => {
+                self.changing = (open, false);
+                self.clear();
+            }
+            Message::Changed(ref changed) => {
+                self.busy = None;
+                match changed {
+                    Ok(()) => {
+                        self.changing = (false, true);
+                        self.clear();
+                    }
+                    Err(error) => self.error = Some(error.clone()),
+                }
+            }
+            Message::NewAddress => {
+                let service = self.service.clone()?;
+                self.request = None;
+                self.clear();
+                return Some(Task::perform(off(move || wallet::new_address(&service)), |given| match given {
+                    Ok(given) => Message::Addresses(given),
+                    // Every address the wallet watches is given out: said in the app's words.
+                    Err(Refusal { code, message }) => Message::Refused(Refusal {
+                        message: if code == "addresses" { word("receive.new.none").to_owned() } else { message },
+                        code,
+                    }),
+                }));
+            }
+            Message::Requested(ref asked, ref made) => {
+                // An answer for what is no longer typed is dropped.
+                if *asked == self.asking_for() {
+                    self.request = made.as_ref().ok().map(|text| (text.clone(), qr_code::Data::new(text).ok()));
+                    self.error = made.as_ref().err().map(|refusal| refusal.message.clone());
+                }
+            }
+            // Not typed and not pasted: the clipboard is left as it is.
+            Message::Suggested(at, word) => {
+                if let Some(field) = self.fields.get_mut(at) {
+                    *field = Secret(word.to_owned());
+                }
+                self.typing = (at + 1).min(FIELDS - 1);
+                return Some(Self::focus(at + 1));
+            }
             Message::Folder => self.error = settings::open(&self.folder).err(),
             Message::Sized(size) => self.size = Some(size),
             _ => return None,
@@ -711,9 +814,46 @@ impl App {
         self.touched.elapsed() >= std::time::Duration::from_mins(self.kept.idle)
     }
 
+    /// Whether the wallet program answers `call`.
+    fn can(&self, call: &str) -> bool {
+        self.calls.iter().any(|known| known == call)
+    }
+
+    /// Tells the wallet that a person is at the app, at most every ten seconds: it locks by itself after ten
+    /// minutes without a word, and only this app sees a person at a screen that asks it nothing.
+    fn touch(&mut self) {
+        if !self.opened_now() || !self.can("touch") || self.told.elapsed() < std::time::Duration::from_secs(10) {
+            return;
+        }
+        let Some(service) = self.service.clone() else { return };
+        self.told = std::time::Instant::now();
+        std::thread::spawn(move || service.ask("touch", &[]));
+    }
+
+    /// The port this computer's node took.
+    fn port(&self) -> u16 {
+        self.moved.map_or_else(|| node::port(&self.folder), |(_, port)| port)
+    }
+
+    /// Has the wallet read from this computer's node once that has caught up with the chain the wallet reads.
+    fn turn(&mut self) {
+        let (Some(service), Chain::Read(height), Some(own)) = (&self.service, self.chain, self.node.2.height) else {
+            return;
+        };
+        let (port, service) = (self.port(), Arc::clone(service));
+        let asked = Some((service.run, port));
+        // The log gives the height once a minute, so a node a block behind in it has caught up.
+        if own + 1 < height || !self.can("use-node") || self.turned == asked || service.reads_own(port) {
+            return;
+        }
+        self.turned = asked;
+        std::thread::spawn(move || wallet::use_node(&service, port));
+    }
+
     /// Locked: the balances and every field wiped here, and the service told to wipe what it keeps.
     fn lock(&mut self) -> Task<Message> {
         (self.before, self.asking, self.revealed) = (None, false, false);
+        (self.forgot, self.changing, self.request) = (false, (false, false), None);
         (self.balances, self.failure, self.mining, self.chain) = (None, None, None, Chain::Reading(None));
         self.later = None;
         self.screen = Screen::Locked;
@@ -727,6 +867,7 @@ impl App {
     fn typed(&mut self, at: usize, typed: Secret) -> Task<Message> {
         // An amount typed by hand is no longer all of the balance.
         self.all = self.all.filter(|_| at != 1);
+        self.missed = None;
         let before = self.fields.get(at).map_or(0, |field| field.0.chars().count());
         let pasted = self.screen == Screen::Restore && typed.0.chars().count() > before + 1;
         // Several words into one box, or a space after one, go on into the boxes after it.
@@ -748,6 +889,9 @@ impl App {
         // A passphrase typed again is no longer the wrong one.
         if at == 3 && self.forming() {
             self.failure = None;
+        }
+        if self.screen == Screen::Receive {
+            return self.request();
         }
         if pasted { clipboard::write(String::new()) } else { Task::none() }
     }
@@ -798,7 +942,10 @@ impl App {
                 let words: Vec<&str> = self.words.0.split_whitespace().collect();
                 let wrong = CHECKED.iter().zip(&typed).find(|(n, typed)| words.get(**n - 1) != Some(&typed.0.as_str()));
                 match wrong {
-                    Some((n, _)) => self.error = Some(said("first.check.wrong", &[("n", &n.to_string())])),
+                    Some((n, _)) => {
+                        self.missed = CHECKED.iter().position(|checked| checked == n);
+                        self.error = Some(said("first.check.wrong", &[("n", &n.to_string())]));
+                    }
                     None => self.screen = Screen::Passphrase,
                 }
             }
@@ -824,26 +971,39 @@ impl App {
                     // The service seals the words, new or restored, under the passphrase, and opens the wallet.
                     self.busy = Some(self.screen);
                     let (folder, words, passphrase) = (self.folder.clone(), self.words.clone(), self.fields[0].clone());
+                    // A passphrase forgotten: the folder is left as it is, and the service kept if there is one.
+                    let kept = self.service.clone().filter(|_| self.forgot);
+                    let forgot = self.forgot;
                     return Task::perform(
                         off(move || {
-                            wallet::settle(&folder)?;
-                            let service = Service::start(&folder)?;
+                            if !forgot {
+                                wallet::settle(&folder)?;
+                            }
+                            let service = match kept {
+                                Some(kept) => kept,
+                                None => Arc::new(Service::start(&folder)?),
+                            };
                             let fields = [("words", wallet::Value::Text(&words.0)), pass(&passphrase)];
-                            service.ask("restore", &fields).map_err(|refusal| refusal.message)?;
-                            Ok(Arc::new(service))
+                            service.ask("restore", &fields).map_err(|refusal| match refusal.code.as_str() {
+                                "exists" if forgot => word("locked.forgot.other").to_owned(),
+                                _ => refusal.message,
+                            })?;
+                            Ok(service)
                         }),
                         Message::Opened,
                     );
                 }
             }
             Screen::Send | Screen::Move | Screen::Failed => return self.pay(false),
+            Screen::Settings if self.changing.0 => return self.reseal(),
             Screen::Locked => {
                 self.busy = Some(self.screen);
                 // The service is kept while its node answers; else a new one follows the next node that does.
                 let (folder, kept, passphrase) = (self.folder.clone(), self.service.clone(), self.fields[0].clone());
                 return Task::perform(
                     off(move || {
-                        let service = match kept.filter(|kept| wallet::node_at(&folder).as_ref() == Some(&kept.node)) {
+                        let service = match kept.filter(|kept| wallet::node_at(&folder).as_ref() == Some(&kept.nodes()))
+                        {
                             Some(kept) => kept,
                             None => Arc::new(Service::start(&folder)?),
                         };
@@ -862,6 +1022,51 @@ impl App {
             self.clear();
         }
         Task::none()
+    }
+
+    /// Changes the passphrase to the one typed twice in the dialog, if the one typed first is the wallet's.
+    fn reseal(&mut self) -> Task<Message> {
+        let Some(service) = self.service.clone() else { return Task::none() };
+        if self.fields[1].0.chars().count() < LEAST {
+            self.error = Some(said("first.pass.short", &[("least", &LEAST.to_string())]));
+        } else if self.fields[1] != self.fields[2] {
+            self.error = Some(word("first.pass.differ").to_owned());
+        } else {
+            self.busy = Some(self.screen);
+            let (passphrase, new) = (self.fields[0].clone(), self.fields[1].clone());
+            return Task::perform(off(move || wallet::change(&service, &passphrase, &new)), |changed| {
+                Message::Changed(changed.map_err(|refusal| match refusal.code.as_str() {
+                    "passphrase" => word("locked.wrong").to_owned(),
+                    _ => refusal.message,
+                }))
+            });
+        }
+        Task::none()
+    }
+
+    /// What Receive asks for as typed: the amount, the memo, which a public address takes none of, and which
+    /// address.
+    fn asking_for(&self) -> (String, String, bool) {
+        let open = self.asked == Asked::Public;
+        let memo = if open { String::new() } else { self.fields[1].0.trim().to_owned() };
+        (self.fields[0].0.trim().to_owned(), memo, open)
+    }
+
+    /// The payment request for what Receive asks for, made by the wallet; none while nothing is asked.
+    fn request(&mut self) -> Task<Message> {
+        let asked = self.asking_for();
+        let amount = wallet::units(&asked.0).filter(|amount| *amount > 0);
+        let (Some(service), Some((private, public, _))) = (self.service.clone(), &self.addresses) else {
+            return Task::none();
+        };
+        if amount.is_none() && asked.1.is_empty() {
+            self.request = None;
+            return Task::none();
+        }
+        let address = if asked.2 { public.clone() } else { private.clone() };
+        Task::perform(off(move || (wallet::request(&service, &address, amount, &asked.1), asked)), |(made, asked)| {
+            Message::Requested(asked, made)
+        })
     }
 
     fn balance(&mut self, balances: wallet::Balances) {
@@ -910,12 +1115,14 @@ impl App {
         self.words = Secret::default();
         let new = self.service.as_ref().is_none_or(|kept| kept.run != service.run);
         let listened = if new { listen(&service) } else { Task::none() };
+        let asked = Arc::clone(&service);
+        let calls = Task::perform(off(move || wallet::calls(&asked)), Message::Calls);
         self.service = Some(service);
         // A node that was running when the app last closed runs again.
         let run = std::fs::read_to_string(self.folder.join("run")).unwrap_or_default();
         self.node.1 = run.trim() != "node";
         let resumed = if matches!(run.trim(), "node" | "miner") { self.ready() } else { Task::none() };
-        Task::batch([self.go(Screen::Home), resumed, idle(), listened, renewed])
+        Task::batch([self.go(Screen::Home), resumed, idle(), listened, renewed, calls])
     }
 
     /// What an event of the service does: the screen read again once the chain is, Locked once the service locked
@@ -996,7 +1203,7 @@ impl App {
                 // The wallet is asked its addresses only when a file is to be written.
                 if mine && (!address.exists() || public != rewards.exists()) {
                     let service = service.ok_or_else(|| word("error.ended").to_owned())?;
-                    let (private, open) = wallet::addresses(&service).map_err(|refusal| refusal.message)?;
+                    let (private, open) = wallet::first(&service).map_err(|refusal| refusal.message)?;
                     std::fs::write(address, private).map_err(|e| e.to_string())?;
                     // The node pays `rewards` where there is one: the public address, or no such file.
                     let kept = if public { std::fs::write(rewards, open) } else { std::fs::remove_file(rewards) };
@@ -1017,8 +1224,14 @@ impl App {
             self.before = (!self.opened_now()).then_some(self.before.unwrap_or(self.screen));
         }
         (self.screen, self.failure) = (screen, None);
-        if matches!(screen, Screen::Send | Screen::Move) {
+        if matches!(screen, Screen::Send | Screen::Move | Screen::Receive) {
             self.clear();
+        }
+        (self.request, self.changing) = (None, (false, false));
+        // A move pays the wallet's own public address, by which Activity knows it for one, not the newest, which
+        // Receive may have left here.
+        if screen == Screen::Move {
+            self.addresses = None;
         }
         if matches!(screen, Screen::Node | Screen::Mining) {
             self.node.2 = node::seen(&node::tail(&self.folder));
@@ -1038,10 +1251,11 @@ impl App {
             Task::perform(off(move || task(&service)), |read| read.unwrap_or_else(Message::Refused))
         };
         let balance = || read(|service| wallet::balances(service).map(Message::Balance));
-        let addresses = || read(|service| wallet::addresses(service).map(Message::Addresses));
+        let newest = || read(|service| wallet::newest(service).map(Message::Addresses));
+        let first = || read(|service| wallet::first(service).map(Message::Addresses));
         let activity = || {
             read(|service| {
-                let (_, home) = wallet::addresses(service)?;
+                let (_, home) = wallet::first(service)?;
                 wallet::activity(service, &home).map(Message::Listed)
             })
         };
@@ -1049,8 +1263,8 @@ impl App {
             Screen::Activity => activity(),
             Screen::Home => Task::batch([balance(), activity()]),
             Screen::Send => balance(),
-            Screen::Receive => addresses(),
-            Screen::Move => Task::batch([balance(), addresses()]),
+            Screen::Receive => newest(),
+            Screen::Move => Task::batch([balance(), first()]),
             _ => Task::none(),
         }
     }
@@ -1237,7 +1451,7 @@ impl App {
     /// Empties the fields.
     fn clear(&mut self) {
         self.fields = vec![Secret::default(); FIELDS];
-        (self.public_pay.0, self.revealed) = (false, false);
+        (self.public_pay.0, self.revealed, self.missed) = (false, false, None);
     }
 
     /// Whether the review's button sends: a payment the form makes, not refused, and the passphrase typed.
@@ -1294,6 +1508,11 @@ impl App {
         .push(container(self.secret("first.pass.one", 0, None)).padding(padding::top(12)))
         .push(self.error.clone().map(|error| text(error).color(style::WARN)))
         .push(open)
+        .push(self.can("restore").then(|| {
+            button(text(word("locked.forgot")).size(13).color(style::MUTED))
+                .style(button::text)
+                .on_press(Message::Forgot)
+        }))
         .push(text(word("locked.node")).size(13).color(style::DIM).align_x(Alignment::Center))
         .spacing(16)
         .align_x(Alignment::Center)
@@ -1310,8 +1529,12 @@ impl App {
             .style(style::plain)
             .padding([9, 18])
             .on_press(Message::Tray(Some(tray::Asked::Quit)));
+        // Help's Back is up here, where a long topic in a small window cannot push it out of sight.
+        let back = row![icon("left", 18.0, style::INK), text(word("first.back"))].spacing(8).align_y(Alignment::Center);
+        let back = button(back).style(style::plain).padding([9, 18]).on_press(Message::Back);
         row![mark(), space().width(Length::Fill)]
             .push((self.screen != Screen::Help).then_some(help))
+            .push((self.screen == Screen::Help).then_some(back))
             .push(quit)
             .spacing(8)
             .align_y(Alignment::Center)
@@ -1350,7 +1573,7 @@ impl App {
             Screen::Words => (word("first.words.title"), word("first.words.lead"), self.words_shown(), 1),
             Screen::Check => (word("first.check.title"), word("first.check.lead"), self.words_checked(), 1),
             Screen::Restore => (word("first.restore.title"), word("first.restore.lead"), self.words_typed(), 1),
-            Screen::Help => (word("nav.help"), "", self.help(false), 0),
+            Screen::Help => (word("nav.help"), "", scrollable(self.help(false)).height(Length::Fill).into(), 0),
             _ => (word("first.pass.title"), word("first.pass.lead"), self.passphrase_chosen(), 2),
         };
         let go = match self.screen {
@@ -1360,7 +1583,7 @@ impl App {
             Screen::Restore => "first.restore.go",
             _ => "first.pass.go",
         };
-        let back = (self.screen != Screen::Setup).then(|| {
+        let back = (!matches!(self.screen, Screen::Setup | Screen::Help)).then(|| {
             button(row![icon("left", 18.0, style::INK), text(word("first.back"))].spacing(8).align_y(Alignment::Center))
                 .style(style::tall)
                 .padding([14, 22])
@@ -1391,8 +1614,9 @@ impl App {
             .push((self.screen != Screen::Help).then_some(lead))
             .push(body)
             .push(error)
-            .push(space().height(Length::Fill))
-            .push(next)
+            // Help's topic fills the page and scrolls; the other pages keep their buttons at the foot.
+            .push((self.screen != Screen::Help).then(|| space().height(Length::Fill)))
+            .push((self.screen != Screen::Help).then_some(next))
             .spacing(20)
             .max_width(if self.screen == Screen::Help { 920.0 } else { 656.0 });
         let page = column![self.top(), container(page).center_x(Length::Fill).height(Length::Fill)]
@@ -1453,6 +1677,7 @@ impl App {
     /// The grid with three of its words to type back, the rest hidden.
     fn words_checked(&self) -> Element<'_, Message> {
         Self::boxes(|at| match CHECKED.iter().position(|n| *n == at + 1) {
+            Some(field) if self.missed == Some(field) => (self.typed_box(field), style::WARN),
             Some(field) => (self.typed_box(field), style::QUIET),
             None => (
                 text("\u{b7}\u{b7}\u{b7}\u{b7}\u{b7}").font(style::MONO).size(14).color(style::DIM).into(),
@@ -1476,7 +1701,7 @@ impl App {
             button(text(word).font(style::MONO).size(14))
                 .style(style::plain)
                 .padding([7, 14])
-                .on_press(Message::Typed(at, Secret(format!("{word} "))))
+                .on_press(Message::Suggested(at, word))
                 .into()
         });
         // The row keeps its height while empty, so the page does not jump as words are typed.
@@ -1608,8 +1833,9 @@ impl App {
             container(side).style(style::side).width(232).height(Length::Fill),
             container(scrollable(screen.padding(padding::left(40).right(40).bottom(40)))).width(Length::Fill),
         ];
-        if self.asking {
-            let veil = container(center(self.asking())).style(style::veil).padding(16);
+        if self.asking || self.changing.0 {
+            let dialog = if self.asking { self.asking() } else { self.changing() };
+            let veil = container(center(dialog)).style(style::veil).padding(16);
             return stack![whole, opaque(veil)].into();
         }
         whole.into()
@@ -2260,12 +2486,24 @@ impl App {
             Asked::Public => ("receive.public.title", public),
         };
         let code = code.as_ref().filter(|_| self.asked == Asked::Public);
+        // A request for the amount typed is what is copied and coded, once there is one.
+        let asked = self.request.as_ref();
+        let code = asked.map_or(code, |(_, code)| code.as_ref());
         let code =
-            code.map(|code| container(qr_code(code).cell_size(5).style(style::code)).style(style::paper).padding(16));
-        let copy = button(row![icon("copy", 16.0, style::BG), text(word("receive.copy"))].spacing(10))
+            code.map(|code| container(qr_code(code).cell_size(4).style(style::code)).style(style::paper).padding(16));
+        let (copied, title) = match asked {
+            Some((request, _)) => (request.clone(), "receive.request"),
+            None => (address.clone(), title),
+        };
+        let copy = if asked.is_some() { "receive.request.copy" } else { "receive.copy" };
+        let copy = button(row![icon("copy", 16.0, style::BG), text(word(copy))].spacing(10))
             .style(style::act)
             .padding([12, 22])
-            .on_press(Message::Copy(address.clone()));
+            .on_press(Message::Copy(copied));
+        let new = button(row![icon("plus", 16.0, style::INK), text(word("receive.new")).size(14)].spacing(8))
+            .style(style::inside)
+            .padding([8, 16])
+            .on_press(Message::NewAddress);
         let full = match self.asked {
             Asked::Private { full: false } => Some(
                 button(text(word("receive.full")))
@@ -2285,14 +2523,38 @@ impl App {
             .spacing(14)
             .align_x(Alignment::Center);
         let card = column![
-            container(ways).style(style::track).padding(3),
+            row![container(ways).style(style::track).padding(3), space().width(Length::Fill)]
+                .push(self.can("new-address").then_some(new))
+                .align_y(Alignment::Center),
             container(shown).center_x(Length::Fill).padding(24),
             row![copy].push(full).spacing(12),
         ]
         .push(whole)
         .push((self.asked == Asked::Public).then(|| note(word("receive.public.note"))))
         .spacing(20);
-        container(card).style(style::card).padding(24).max_width(560).into()
+        let field = |at: usize, hint: &'static str, end: Option<&'static str>| {
+            let typed = text_input(word(hint), &self.fields[at].0)
+                .on_input(move |typed| Message::Typed(at, Secret(typed)))
+                .style(style::bare)
+                .padding([8, 0]);
+            let end = end.map(|end| text(word(end)).font(style::MONO).size(12).color(style::DIM));
+            container(row![typed].push(end).spacing(12).align_y(Alignment::Center))
+                .style(style::block(style::FIELD, 12.0))
+                .padding([4, 14])
+        };
+        let ask = column![cap("receive.ask"), field(0, "receive.ask.amount", Some("unit.nlz"))]
+            .push((self.asked != Asked::Public).then(|| field(1, "receive.ask.memo", None)))
+            .push(note(word("receive.ask.note")))
+            .spacing(14);
+        if !self.can("request") {
+            return container(card).style(style::card).padding(24).max_width(560).into();
+        }
+        row![
+            container(card).style(style::card).padding(24).width(Length::FillPortion(3)),
+            container(ask).style(style::card).padding(24).width(Length::FillPortion(2)),
+        ]
+        .spacing(24)
+        .into()
     }
 }
 
@@ -2522,6 +2784,13 @@ mod tests {
             before: None,
             revealed: false,
             typing: 7,
+            missed: None,
+            forgot: false,
+            changing: (false, false),
+            request: None,
+            calls: ["change-passphrase", "restore", "new-address", "request"].map(str::to_owned).into(),
+            told: std::time::Instant::now(),
+            turned: None,
             size: Some(38_000_000),
             activity: (
                 wallet::entries(
@@ -2558,7 +2827,7 @@ mod tests {
             }
         }
         app.balance(wallet::balances(&service).expect("balances"));
-        let (private, public) = wallet::addresses(&service).expect("addresses");
+        let (private, public) = wallet::first(&service).expect("addresses");
         app.addresses = Some((private, public, None));
         app.service = Some(Arc::new(service));
         app
@@ -2591,6 +2860,30 @@ mod tests {
         let to = std::env::var("NULL0Z_TO").expect("NULL0Z_TO");
         app.fields = vec![Secret(to), Secret("1".to_owned()), Secret("live".to_owned()), Secret::default()];
         sent_live(&app);
+    }
+
+    /// Quit in the middle of a first read of the chain leaves no wallet process behind, within three seconds.
+    #[test]
+    #[ignore = "needs a running test-network node; NULL0Z_LIVE, NULL0Z_PASS"]
+    fn quit_live() {
+        let folder = PathBuf::from(std::env::var("NULL0Z_LIVE").expect("NULL0Z_LIVE"));
+        let service = Service::start(&folder).expect("the service");
+        let passphrase = Secret(std::env::var("NULL0Z_PASS").expect("NULL0Z_PASS"));
+        service.ask("unlock", &[pass(&passphrase)]).expect("unlocked");
+        let began = std::time::Instant::now();
+        service.stop();
+        assert!(service.left() && began.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    /// Help opened from Restore and left again shows Restore as it was, its typed words still there.
+    #[test]
+    fn help_keeps_what_was_typed() {
+        let mut app = on(Screen::Restore);
+        app.fields[0] = Secret("harbor".to_owned());
+        let _ = app.update(Message::Go(Screen::Help));
+        let _ = app.update(Message::Topic(3));
+        let _ = app.update(Message::Back);
+        assert_eq!((app.screen, app.fields[0].0.as_str()), (Screen::Restore, "harbor"));
     }
 
     /// Move, live: 0.5 NLZ from the private balance to the public one, or with `NULL0Z_SHIELD` 0.25 back.
@@ -2731,6 +3024,8 @@ mod tests {
             (Screen::Mining, "mining"),
             (Screen::Mining, "mining-off"),
             (Screen::Settings, "settings"),
+            (Screen::Settings, "settings-changing"),
+            (Screen::Receive, "receive-asked"),
             (Screen::Help, "help"),
             (Screen::Help, "help-first"),
             (Screen::Restore, "restore-wrong"),
@@ -2767,6 +3062,14 @@ mod tests {
             }
             if name == "run-asking" {
                 app.asking = true;
+            }
+            if name == "settings-changing" {
+                app.changing = (true, false);
+            }
+            if name == "receive-asked" {
+                let request = "nlz:t1q9x0example?amount=12.5".to_owned();
+                (app.asked, app.fields[0]) = (Asked::Public, Secret("12.5".to_owned()));
+                app.request = Some((request.clone(), qr_code::Data::new(&request).ok()));
             }
             if name == "help-first" {
                 (app.before, app.topic) = (Some(Screen::Setup), 0);
