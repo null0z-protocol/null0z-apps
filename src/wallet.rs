@@ -437,6 +437,8 @@ pub struct Balances {
     /// Whether the wallet pays a public address from the public coins when asked to: an older one pays it from
     /// the private notes whatever is asked, so the choice is offered only when this is so.
     pub pays_public: bool,
+    /// Whether the wallet is still reading the chain since it was opened: these are then the figures of its last time.
+    pub reading: bool,
 }
 
 /// The balances, read from the service.
@@ -459,6 +461,7 @@ pub fn balances(service: &Service) -> Result<Balances, Refusal> {
         older,
         later,
         pays_public: matches!(ok.get("pays_public"), Json::Bool(true)),
+        reading: matches!(ok.get("reading"), Json::Bool(true)),
     })
 }
 
@@ -728,7 +731,7 @@ pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
             "moved" => ("activity.kind.moved", false),
             "shielded" => ("activity.kind.shielded", false),
             "unshielded" if item.get("to").text() == Some(home) => ("activity.kind.unshielded", false),
-            "unshielded" => ("activity.kind.sent_public", false),
+            "unshielded" | "sent_public" => ("activity.kind.sent_public", false),
             _ => return None,
         };
         let state = item.get("state").text()?;
@@ -843,6 +846,7 @@ mod tests {
             {"kind":"sent","id":"ef","amount":300000000,"fee":1000,"height":10,"memo":"","state":"dropped","to":"9f2c"},
             {"kind":"mined","id":"reward-35","amount":2327500000,"fee":0,"height":35,"memo":"","state":"waiting","ripens_at":56},
             {"kind":"received","id":"12","amount":100000000,"fee":0,"height":31,"memo":"Rent, December","state":"mined"},
+            {"kind":"sent_public","id":"56","amount":700000000,"fee":1000,"height":29,"memo":"","state":"mined","to":"tnlz1shop"},
             {"kind":"moved","id":"34","amount":99999000,"fee":1000,"height":30,"memo":"","state":"mined"}]}"#,
         )
         .expect("JSON");
@@ -855,6 +859,7 @@ mod tests {
                 ("activity.kind.unshielded", 50_000_000, Some(40), true),
                 ("activity.kind.mined", 2_327_500_000, Some(35), false),
                 ("activity.kind.received", 100_000_000, Some(31), true),
+                ("activity.kind.sent_public", 700_000_000, Some(29), true),
                 ("activity.kind.moved", 1_000, Some(30), true),
             ]
         );

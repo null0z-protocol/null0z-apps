@@ -13,6 +13,7 @@ activity.kind.sent_public: Sent publicly
 activity.kind.shielded: Moved to private
 activity.kind.unshielded: Moved to public
 activity.out: Out
+activity.reading: The wallet is still reading. A payment just sent may not be listed yet.
 activity.state.mined: Mined
 activity.state.waiting: Waiting
 app.title: Null0z
@@ -163,6 +164,8 @@ help.words.q3: What if I lose this computer?
 help.words.q4: What if I lose the words?
 home.all: See all
 home.mining: {amount} NLZ mined, spendable at block {block}
+home.moving.due: {amount}, moves when you next unlock
+home.moving.now: {amount}, moving now
 home.moving.value: {amount}, ready in about {wait}
 home.moving: Moving
 home.older: {amount} NLZ in older coins, not in this balance. They cannot be spent until the wallet moves them.
@@ -174,6 +177,7 @@ home.reading: The wallet is reading the chain. The first time takes a few minute
 home.ready: Ready
 home.recent: Recent activity
 home.renewing: Moving {amount} NLZ from an older pool. Payments wait until it is done.
+home.stale: The wallet is still reading. These amounts are from when it was last open, and a payment just sent may not show yet.
 home.unreachable: The wallet cannot reach a node on the network. Check that this computer is online; it keeps trying.
 locked.forgot.other: These are not this wallet's 24 words.
 locked.forgot: Forgot it? Restore from your 24 words
@@ -266,7 +270,7 @@ node.catching.text: The node is checking every block since the first. Balances m
 node.catching: Catching up with the network
 node.col.block: Block
 node.col.by: Found by
-node.col.when: When
+node.col.when: Received
 node.height: Chain height
 node.moved: Port {asked} is taken, so this node listens on {port}.
 node.peers.note: Computers linked to this one
@@ -334,6 +338,8 @@ send.payment: Payment
 send.progress: Sending
 send.public.note: Anyone can see a public payment.
 send.public: Pay publicly
+send.reading: Payments wait until the wallet has read the chain.
+send.renewing: Moving older coins. Payments wait until it is done.
 send.review.busy: The wallet is busy reading the chain. You can move once it is done.
 send.review.fill: Fill in what is missing to go on.
 send.review.fix: Fix what is marked to go on.
@@ -380,7 +386,9 @@ settings.wallet: Wallet
 state.block: Block
 state.catching_up: Catching up
 state.network.test: Test network
+state.peers.one: 1 peer
 state.peers: {n} peers
+state.reading: Reading your balances
 state.relays: Through relays
 state.unreachable: No connection
 state.up_to_date: Up to date

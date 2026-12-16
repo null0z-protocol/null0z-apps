@@ -348,15 +348,16 @@ impl App {
         .spacing(16)
         // Room for a caption on two lines, which a narrow window makes of it.
         .height(164);
-        let cell = |said: String, colour| text(said).color(colour).width(Length::Fill);
+        let (narrow, wide) = (Length::FillPortion(2), Length::FillPortion(3));
+        let cell = |said: String| text(said).width(narrow);
         let blocks = seen.blocks.iter().flat_map(|(block, time, own)| {
             let by = word(if *own { "node.by.own" } else { "node.by.other" });
             [
                 rule(),
                 row![
-                    cell(grouped(*block), style::INK),
-                    cell(time.clone(), style::INK),
-                    text(by).color(if *own { style::GREEN } else { style::MUTED })
+                    cell(grouped(*block)),
+                    cell(time.clone()),
+                    text(by).color(if *own { style::GREEN } else { style::MUTED }).width(wide).align_x(Alignment::End)
                 ]
                 .padding([14, 8])
                 .into(),
@@ -366,9 +367,9 @@ impl App {
         let recent = column![
             text(word("node.recent")).size(17).font(style::BOLD).color(style::HEAD),
             row![
-                cap("node.col.block").width(Length::Fill),
-                cap("node.col.when").width(Length::Fill),
-                cap("node.col.by")
+                cap("node.col.block").width(narrow),
+                cap("node.col.when").width(narrow),
+                cap("node.col.by").width(wide).align_x(Alignment::End)
             ]
             .padding([4, 8]),
             Column::with_children(blocks),

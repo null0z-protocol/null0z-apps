@@ -134,11 +134,15 @@ pub fn seen(log: &str) -> Seen {
             seen.peers = rest.rsplit(", ").next().and_then(|peers| peers.split_whitespace().next()?.parse().ok());
             let alone = rest.split_once("(about ").and_then(|(_, alone)| alone.split_whitespace().next()?.parse().ok());
             seen.alone = alone.or(seen.alone);
-            // The line's height is the next block's: the last one made is the one before.
-            if let Some(block) = seen.height.and_then(|height| height.checked_sub(1))
-                && seen.blocks.first().is_none_or(|(last, ..)| *last != block)
-            {
-                seen.blocks.insert(0, (block, time.to_owned(), false));
+            // The line's height is the next block's: the last one made is the one before. Blocks that came together
+            // are told in one line, which names the last alone.
+            if let Some(block) = seen.height.and_then(|height| height.checked_sub(1)) {
+                let oldest = seen.blocks.iter().map(|(known, ..)| *known).min().unwrap_or(block);
+                for came in oldest.max(block.saturating_sub(3))..=block {
+                    if seen.blocks.iter().all(|(known, ..)| *known != came) {
+                        seen.blocks.push((came, time.to_owned(), false));
+                    }
+                }
             }
         } else if let Some(rest) = line.split_once("speed 10s/60s/15m ").map(|(_, rest)| rest) {
             seen.rate = rest.split_whitespace().nth(1).and_then(|rate| rate.parse().ok());
@@ -202,6 +206,9 @@ mod tests {
         assert_eq!((read.since.as_deref(), read.last.as_deref()), (Some("23:46"), Some("23:46")));
         let at = |time: &str| time.to_owned();
         assert_eq!(read.blocks, [(25, at("23:46"), true), (23, at("23:46"), true)]);
+        let read = seen(&format!("{log}[23:48:02] chain  height 28, 3 peers\n"));
+        let known = [(27, "23:48", false), (26, "23:48", false), (25, "23:46", true), (24, "23:48", false)];
+        assert_eq!(read.blocks, known.map(|(block, time, own)| (block, at(time), own)));
     }
 
     #[test]
