@@ -162,7 +162,16 @@ impl Payment {
             _ if wallet::public(&self.to) => "activity.kind.sent_public",
             _ => "activity.kind.sent",
         };
-        wallet::Entry { kind, amount: self.amount, came: false, block: None, mined: false, memo: self.memo.clone() }
+        wallet::Entry {
+            id: String::new(),
+            kind,
+            amount: self.amount,
+            came: false,
+            block: None,
+            mined: false,
+            memo: self.memo.clone(),
+            relays: None,
+        }
     }
 
     /// The balance it lands in.
@@ -188,8 +197,8 @@ enum Message {
     Next,
     /// Back to the first-run screen before.
     Back,
-    /// The new wallet's words, from `wallet new`.
-    Made(Result<Secret, String>),
+    /// The new wallet's words and its birthday.
+    Made(Result<(Secret, Option<u64>), String>),
     /// A field's text: its place on the screen and what is in it now.
     Typed(usize, Secret),
     /// The wallet program has checked the restored words.
@@ -227,7 +236,7 @@ enum Message {
     /// A second of proving gone.
     Tick,
     /// The service's answer to a payment.
-    Paid(Payment, Result<(), Refusal>),
+    Paid(Payment, Result<String, Refusal>),
     /// Back to the payment, to change it or send another.
     Change,
     /// A move from the public balance into the private one (`true`), or back.
@@ -334,6 +343,9 @@ struct App {
     new: bool,
     /// The new wallet's words, or the restored ones once counted.
     words: Secret,
+    /// The birthday of `words` if they were made here, and none for words typed in: a wallet paid before the
+    /// birthday it is given would not show those coins.
+    born: Option<u64>,
     /// The fields on the screen, in order; a payment's passphrase the fourth, a restored wallet's words all 24.
     fields: Vec<Secret>,
     /// The wallet's service, while the app has one.
@@ -344,6 +356,8 @@ struct App {
     failure: Option<Refusal>,
     /// The balances, private and public, once read.
     balances: Option<(String, String)>,
+    /// What of the public one can be spent now, in units (`wallet::Balances::public_ready`).
+    public_ready: u64,
     /// The older notes that move before the next payment (protocol 15), and whether the wallet is moving them
     /// now, which it does when it is opened: no payment goes with a move.
     moves: (u64, bool),
@@ -389,6 +403,13 @@ struct App {
     moved: Option<(u16, u16)>,
     /// Activity's lines once read, which of them show, and the one opened.
     activity: (Vec<wallet::Entry>, Shown, Option<usize>),
+    /// The public payments that relays have signed and no block holds yet: those arriving are shown above Activity's
+    /// lines, and the wallet's own are among them.
+    arriving: Vec<wallet::Entry>,
+    /// The step the payment being sent is at (`wallet::Event::Step`).
+    at: usize,
+    /// The payment just sent, by its ID, and what the relays last said of it.
+    sent: (String, Option<wallet::Relays>),
     /// The payment last sent, as Activity's line, and the height it was sent at, until the wallet lists it.
     just: Option<(wallet::Entry, u64)>,
     /// The screen the payment on screen was made on: Send or Move.
@@ -466,11 +487,13 @@ impl App {
             screen: if first { Screen::Setup } else { Screen::Locked },
             new: true,
             words: Secret::default(),
+            born: None,
             fields: vec![Secret::default(); FIELDS],
             service: None,
             error: None,
             failure: None,
             balances: None,
+            public_ready: 0,
             moves: (0, false),
             mining: None,
             older: None,
@@ -488,6 +511,9 @@ impl App {
             amounts: Amounts::Shown,
             from: Screen::Send,
             activity: (Vec::new(), Shown::All, None),
+            arriving: Vec::new(),
+            at: 0,
+            sent: (String::new(), None),
             just: None,
             node: (None, true, node::Seen::default()),
             stopping: None,
@@ -496,7 +522,7 @@ impl App {
             moved: None,
             touched: std::time::Instant::now(),
             private: Private::default(),
-            chain: Chain::Reading(None),
+            chain: Chain::Reading(None, None),
             busy: None,
             tray: None,
         }
@@ -640,8 +666,18 @@ impl App {
     }
 
     /// Whether `message` answers what was asked of the wallet before it locked: nobody is told, so no answer opens a
-    /// screen past the lock or brings back what it wiped.
+    /// screen past the lock or brings back what it wiped. So too for the 24 words, once the person has gone back, which
+    /// wiped them, and for a refusal of what another screen asked.
     fn late(&self, message: &Message) -> bool {
+        match message {
+            Message::Done(_) => return self.screen != Screen::Restore || self.words.0.is_empty(),
+            // Words made never take the place of words typed in since they were asked for.
+            Message::Made(Ok(_)) => return self.screen != Screen::Setup || !self.new,
+            Message::Made(Err(_)) | Message::Opened(Err(_)) => {
+                return self.busy.is_some_and(|asked| asked != self.screen);
+            }
+            _ => {}
+        }
         let answer = matches!(
             message,
             Message::Balance(_)
@@ -660,11 +696,14 @@ impl App {
 
     /// What a message does.
     fn step(&mut self, message: Message) -> Task<Message> {
-        self.error = None;
+        let late = self.late(&message);
+        if !late && !quiet(&message) {
+            self.error = None;
+        }
         if matches!(message, Message::Made(_) | Message::Done(_) | Message::Opened(_) | Message::Changed(_)) {
             self.busy = None;
         }
-        if self.late(&message) {
+        if late {
             return Task::none();
         }
         if let Some(task) = self.chosen(&message) {
@@ -676,13 +715,13 @@ impl App {
             Message::Next => return self.next(),
             Message::Back if self.before.is_some() => self.screen = self.before.take().unwrap_or(Screen::Setup),
             Message::Back => self.back(),
-            Message::Made(Ok(words)) => {
-                self.words = words;
+            Message::Made(Ok((words, born))) => {
+                (self.words, self.born) = (words, born);
                 self.screen = Screen::Words;
             }
             Message::Typed(at, typed) => return self.typed(at, typed),
-            // The words are right: on to the passphrase, unless the person went back meanwhile.
-            Message::Done(Ok(())) if self.screen == Screen::Restore => {
+            // The words are right: on to the passphrase.
+            Message::Done(Ok(())) => {
                 self.clear();
                 self.screen = Screen::Passphrase;
             }
@@ -749,7 +788,7 @@ impl App {
             Message::Lock => return self.lock(),
             Message::Hide => self.amounts = self.amounts.other(),
             // The chain is not read yet: the service tells when it is, and the screen reads again.
-            Message::Refused(refusal) if refusal.code == "node" && refusal.message.contains("not read yet") => {}
+            Message::Refused(refusal) if refusal.code == "unread" => {}
             Message::Refused(refusal) if refusal.code == "locked" => return self.step(Message::Lock),
             Message::Refused(refusal) => self.error = Some(refusal.message),
             Message::Made(Err(error))
@@ -958,11 +997,12 @@ impl App {
     fn lock(&mut self) -> Task<Message> {
         (self.before, self.asking, self.revealed) = (None, false, false);
         (self.forgot, self.changing, self.request) = (false, (false, false), None);
-        (self.balances, self.failure, self.mining, self.chain) = (None, None, None, Chain::Reading(None));
+        (self.balances, self.failure, self.mining, self.chain) = (None, None, None, Chain::Reading(None, None));
         (self.later, self.addresses, self.own, self.just) = (None, None, None, None);
         (self.payment, self.paid, self.priced) = ((Payment::default(), 0), None, None);
         (self.older, self.moves.0, self.fresh) = (None, 0, (false, false));
-        self.activity = (Vec::new(), Shown::All, None);
+        (self.activity, self.arriving) = ((Vec::new(), Shown::All, None), Vec::new());
+        self.sent = (String::new(), None);
         self.screen = Screen::Locked;
         self.clear();
         let Some(service) = self.service.clone() else { return Task::none() };
@@ -1038,6 +1078,7 @@ impl App {
                     let waiting = |refusal: Refusal| match (refusal.code.as_str(), refusal.message.as_str()) {
                         ("moving", _) => moving.unwrap_or(refusal.message),
                         (_, "too little") => word("send.error.waiting").to_owned(),
+                        (_, said) if said.starts_with("too little until") => word("send.error.waiting").to_owned(),
                         _ => refusal.message,
                     };
                     (payment, fee.map_err(waiting))
@@ -1055,10 +1096,7 @@ impl App {
         match self.screen {
             Screen::Setup if self.new => {
                 self.busy = Some(self.screen);
-                return Task::perform(off(move || wallet::run(&["new"], None)), |made| {
-                    // Kept as the program wrote them, so no unwiped copy is left behind.
-                    Message::Made(made.map(Secret))
-                });
+                return Task::perform(off(wallet::made), Message::Made);
             }
             Screen::Setup => self.screen = Screen::Restore,
             Screen::Words => self.screen = Screen::Check,
@@ -1085,7 +1123,7 @@ impl App {
                     let (folder, words, passphrase) = (self.folder.clone(), self.words.clone(), self.fields[0].clone());
                     // A passphrase forgotten: the folder is left as it is, and the service kept if there is one.
                     let kept = self.service.clone().filter(|_| self.forgot);
-                    let forgot = self.forgot;
+                    let (forgot, born) = (self.forgot, self.born);
                     return Task::perform(
                         off(move || {
                             if !forgot {
@@ -1095,7 +1133,8 @@ impl App {
                                 Some(kept) => kept,
                                 None => Arc::new(Service::start(&folder, None)?),
                             };
-                            let fields = [("words", wallet::Value::Text(&words.0)), pass(&passphrase)];
+                            let mut fields = vec![("words", wallet::Value::Text(&words.0)), pass(&passphrase)];
+                            fields.extend(born.map(|height| ("birthday", wallet::Value::Number(height))));
                             service.ask("restore", &fields).map_err(|refusal| match refusal.code.as_str() {
                                 "exists" if forgot => word("locked.forgot.other").to_owned(),
                                 _ => refusal.message,
@@ -1149,7 +1188,7 @@ impl App {
             return Task::none();
         }
         let words = Secret(typed.iter().map(|word| word.0.as_str()).collect::<Vec<_>>().join(" "));
-        self.words = words.clone();
+        (self.words, self.born) = (words.clone(), None);
         self.busy = Some(self.screen);
         // A passphrase forgotten: another wallet's words are refused here, before a new passphrase is chosen
         // for them, where the wallet program can say so.
@@ -1213,9 +1252,10 @@ impl App {
     }
 
     fn balance(&mut self, balances: wallet::Balances) {
-        let wallet::Balances { private, public, moves, mining, older, later, pays_public, reading } = balances;
+        let wallet::Balances { private, public, public_ready, moves, mining, older, later, pays_public, reading } =
+            balances;
         (self.balances, self.moves.0, self.mining, self.older) = (Some((private, public)), moves, mining, older);
-        (self.later, self.public_pay.1) = (later, pays_public);
+        (self.later, self.public_pay.1, self.public_ready) = (later, pays_public, public_ready);
         self.fresh.0 |= !reading;
     }
 
@@ -1290,12 +1330,24 @@ impl App {
                 let home = if home { self.reads(Screen::Home) } else { Task::none() };
                 Task::batch([home, self.reads(self.screen), again()])
             }
+            // The same list comes with each balance: only a new one changes the screen, and Activity with it.
+            wallet::Event::Arriving(list) if self.opened_now() && list != self.arriving => {
+                (self.arriving, self.activity.2) = (list, None);
+                self.confirm();
+                Task::batch([self.reads(self.screen), again()])
+            }
+            wallet::Event::Step(at) => {
+                self.at = at;
+                again()
+            }
             wallet::Event::Locked if self.opened_now() => Task::batch([self.step(Message::Lock), again()]),
-            wallet::Event::Locked => again(),
+            wallet::Event::Arriving(_) | wallet::Event::Locked => again(),
             wallet::Event::Ended => {
                 self.service = None;
+                // Ended while it paid, it gave no answer: the payment may have left.
+                let ended = if self.screen == Screen::Sending { "error.ended.paying" } else { "error.ended" };
                 let task = if self.opened_now() { self.step(Message::Lock) } else { Task::none() };
-                self.error = Some(word("error.ended").to_owned());
+                self.error = Some(word(ended).to_owned());
                 task
             }
         }
@@ -1412,7 +1464,7 @@ impl App {
             })
         };
         match screen {
-            Screen::Activity => activity(),
+            Screen::Activity | Screen::Sent => activity(),
             Screen::Home => Task::batch([balance(), activity()]),
             Screen::Send => balance(),
             Screen::Receive => newest(),
@@ -1514,12 +1566,27 @@ impl App {
     }
 
     fn available(&self) -> Option<u64> {
-        let (private, public) = self.balances.as_ref()?;
+        let (private, _) = self.balances.as_ref()?;
         if self.spends_public() {
-            return wallet::units(public);
+            return Some(self.public_ready);
         }
         // A payment spends the ready coins: the rest is not offered until it has moved.
         wallet::units(self.later.as_ref().map_or(private, |(ready, ..)| ready))
+    }
+
+    /// Why the balance does not cover the amount typed: too little in it, or part of the public one in a payment
+    /// not yet mined.
+    fn short(&self) -> Option<String> {
+        let due = wallet::units(&self.fields[1].0)?.saturating_add(wallet::FEE);
+        let have = self.available().filter(|have| due > *have)?;
+        let public = self.balances.as_ref().and_then(|(_, public)| wallet::units(public)).unwrap_or(0);
+        if self.spends_public() && due <= public {
+            return Some(word("send.error.waiting").to_owned());
+        }
+        let nlz = |units: u64| format!("{} {}", wallet::coins(units), word("unit.nlz"));
+        let (name, have) =
+            if self.spends_public() { ("send.error.short.public", public) } else { ("send.error.short", have) };
+        Some(said(name, &[("have", &nlz(have)), ("fee", &nlz(self.most()))]))
     }
 
     /// Whether the wallet is open: a screen past the first run and Locked.
@@ -1543,10 +1610,11 @@ impl App {
 
     /// The service's answer to a payment: sent, or refused, with why. A wrong passphrase is said on the review,
     /// the payment as it was.
-    fn paid(&mut self, said: Result<(), Refusal>) {
+    fn paid(&mut self, said: Result<String, Refusal>) {
         match said {
-            Ok(()) => {
-                self.screen = Screen::Sent;
+            Ok(id) => {
+                (self.screen, self.sent) = (Screen::Sent, (id, None));
+                self.confirm();
                 let sent = if let Chain::Read(height) = self.chain { height } else { 0 };
                 let payment = &self.payment.0;
                 self.just = Some((payment.entry(self.from == Screen::Move), sent));
@@ -1561,6 +1629,12 @@ impl App {
         }
     }
 
+    /// What the relays say of the payment just sent, kept once a block holds it and the wallet lists it no more.
+    fn confirm(&mut self) {
+        let sent = self.arriving.iter().find(|entry| !entry.came && entry.id == self.sent.0);
+        self.sent.1 = sent.and_then(|sent| sent.relays).or(self.sent.1);
+    }
+
     /// Activity's lines as the wallet lists them, under the payment just sent while they lack it: the wallet lists
     /// a payment from its next reading of the chain.
     fn list(&mut self, mut entries: Vec<wallet::Entry>) {
@@ -1569,6 +1643,11 @@ impl App {
             entries.iter().filter(same).any(|entry| entry.block.is_none_or(|block| block >= sent))
         };
         self.just.take_if(|(just, sent)| listed(just, *sent));
+        // The relays' word goes with a payment that neither they nor the wallet list: its coins were spent otherwise.
+        let known = |entry: &wallet::Entry| !entry.came && entry.id == self.sent.0;
+        if !self.arriving.iter().chain(&entries).any(known) {
+            self.sent.1 = None;
+        }
         entries.splice(..0, self.just.as_ref().map(|(just, _)| just.clone()));
         self.activity = (entries, self.activity.1, None);
     }
@@ -1626,6 +1705,7 @@ impl App {
             (self.from, self.paid) = (self.screen, self.fee(&payment));
         }
         (self.payment, self.screen, self.failure) = ((payment.clone(), 0), Screen::Sending, None);
+        self.at = 0;
         let asked = payment.clone();
         let paid = Task::perform(
             off(move || {
@@ -2042,14 +2122,14 @@ impl App {
     fn state(&self) -> Column<'_, Message> {
         // How the wallet stands with the chain, on every screen.
         let (state, lit) = match self.chain {
-            Chain::Reading(_) => ("state.catching_up", style::DIM),
+            Chain::Reading(..) => ("state.catching_up", style::DIM),
             Chain::Read(_) if !self.read() => ("state.reading", style::DIM),
             Chain::Read(_) => ("state.up_to_date", style::GREEN),
             Chain::Unreachable => ("state.unreachable", style::WARN),
         };
         let quiet = |said: String| text(said).size(13).color(style::DIM);
         let block = match self.chain {
-            Chain::Read(height) | Chain::Reading(Some(height)) => {
+            Chain::Read(height) | Chain::Reading(Some(height), _) => {
                 Some(format!("{} {}", word("state.block"), grouped(height)))
             }
             _ => None,
@@ -2090,8 +2170,6 @@ impl App {
             button(text(word(name)).size(13)).style(style::plain).padding([6, 12]).on_press(message)
         };
         let typed = wallet::units(&self.fields[1].0);
-        let short_of =
-            self.available().filter(|have| typed.is_some_and(|amount| amount.saturating_add(wallet::FEE) > *have));
         let available = self.available().map(|have| format!("{} {}", wallet::coins(have), word("send.available")));
         let optional = text(word("send.optional")).size(13).color(style::DIM);
         let form = column![
@@ -2110,10 +2188,7 @@ impl App {
                     .spacing(12)
                     .align_y(Alignment::Center),
             ]
-            .push(short_of.map(|have| {
-                let nlz = |units: u64| format!("{} {}", wallet::coins(units), word("unit.nlz"));
-                text(said("send.error.short", &[("have", &nlz(have)), ("fee", &nlz(self.most()))])).color(style::WARN)
-            }))
+            .push(self.short().map(|short| text(short).color(style::WARN)))
             .spacing(8),
         ]
         .push((!public).then(|| {
@@ -2201,43 +2276,31 @@ impl App {
         }
     }
 
-    /// A payment on its way, sent, or refused: its steps, what to do next, and the payment.
-    fn sending(&self) -> Element<'_, Message> {
-        let ((payment, seconds), fee) = (&self.payment, self.paid);
+    /// Whether the payment may be mined though the wallet met an error after it: what left is never sent again.
+    fn waits(&self) -> bool {
+        self.failure.as_ref().is_some_and(|refusal| refusal.code == "waits")
+    }
+
+    /// A payment's state as a title and a line. "Nothing left your wallet" is said only of the refusals that come
+    /// before a payment leaves; of any other the person is sent to Activity before sending again.
+    fn standing(&self) -> (String, &'static str) {
+        const BEFORE: [&str; 7] = ["unread", "funds", "moving", "address", "amount", "memo", "processor"];
+        let code = self.failure.as_ref().map_or("", |refusal| refusal.code.as_str());
         let (title, lead) = match self.screen {
-            Screen::Sending => (format!("{} {}", word("send.progress"), clock(*seconds)), word("send.keep_open")),
-            Screen::Sent => (word("sent.title").to_owned(), word("sent.lead")),
-            _ if self.unrelayed() => (word("failed.title").to_owned(), word("failed.relays.lead")),
-            _ => (word("failed.title").to_owned(), word("failed.lead")),
+            Screen::Sending => {
+                return (format!("{} {}", word("send.progress"), clock(self.payment.1)), word("send.keep_open"));
+            }
+            Screen::Sent => ("sent.title", "sent.lead"),
+            _ if self.waits() => ("waits.title", "waits.lead"),
+            _ if self.unrelayed() => ("failed.title", "failed.relays.lead"),
+            _ if BEFORE.contains(&code) => ("failed.title", "failed.lead"),
+            _ => ("failed.title", "failed.node.lead"),
         };
-        // The wallet program gets the payment ready, proves it (or signs it, when the public coins pay in the open)
-        // and sends it in one run: the first step is done once it runs, the next two once it answers.
-        let done = if self.screen == Screen::Sent { 3 } else { 1 };
-        let (second, wait) = Self::made(payment);
-        let steps = [
-            ("send.step.one", String::new()),
-            (second, if self.screen == Screen::Sent { clock(*seconds) } else { word(wait).to_owned() }),
-            ("send.step.three", String::new()),
-            ("send.step.four", String::new()),
-        ];
-        let steps = steps.into_iter().enumerate().map(|(at, (name, time))| {
-            let (mark, colour) = match at.cmp(&done) {
-                std::cmp::Ordering::Less => ("\u{25cf}", style::GREEN),
-                std::cmp::Ordering::Equal if self.screen == Screen::Failed => ("\u{25cf}", style::WARN),
-                std::cmp::Ordering::Equal => ("\u{25cf}", style::INK),
-                std::cmp::Ordering::Greater => ("\u{25cb}", style::DIM),
-            };
-            let name = if at == done && self.screen == Screen::Failed { "failed.step" } else { name };
-            let time = if at == done && self.screen == Screen::Failed { String::new() } else { time };
-            row![
-                text(mark).color(colour).width(16),
-                text(word(name)).width(Length::Fill),
-                text(time).size(13).color(style::DIM)
-            ]
-            .spacing(12)
-            .into()
-        });
-        let amount = format!("{} {}", wallet::coins(payment.amount), word("unit.nlz"));
+        (word(title).to_owned(), word(lead))
+    }
+
+    /// The buttons under a payment that is sent, refused or may be mined yet; `moved` for one between the balances.
+    fn onward(&self, moved: bool) -> Option<Row<'_, Message>> {
         // Sent again, a payment takes the passphrase again.
         let typed = (!self.fields[3].0.is_empty()).then_some(());
         let again = || {
@@ -2246,14 +2309,19 @@ impl App {
                 .padding([12, 20])
                 .on_press_maybe(typed.map(|()| Message::Next))
         };
-        // A move between the wallet's own balances is no payment, here as on the screen it came from.
-        let moved = self.from == Screen::Move;
-        let next = match self.screen {
+        match self.screen {
             Screen::Sent => Some(row![
                 button(text(word(if moved { "sent.again" } else { "sent.another" })))
                     .style(style::act)
                     .padding([12, 20])
                     .on_press(Message::Go(self.from))
+            ]),
+            // It may be mined yet: nothing here sends it again.
+            Screen::Failed if self.waits() => Some(row![
+                button(text(word("waits.activity")))
+                    .style(style::act)
+                    .padding([12, 20])
+                    .on_press(Message::Go(Screen::Activity))
             ]),
             // Too few relays: sent to the node unhidden only when the person asks, for this payment alone.
             Screen::Failed if self.unrelayed() => Some(
@@ -2274,16 +2342,65 @@ impl App {
                 .spacing(12),
             ),
             _ => None,
+        }
+    }
+
+    /// A payment on its way, sent, or refused: its steps, what to do next, and the payment.
+    fn sending(&self) -> Element<'_, Message> {
+        let ((payment, seconds), fee) = (&self.payment, self.paid);
+        let (title, lead) = self.standing();
+        let failed = self.screen == Screen::Failed && !self.waits();
+        // The wallet gets the payment ready, proves it (or signs it, when the public coins pay in the open) and sends
+        // it, telling each step as it begins; a refused one stays at the step it was refused in.
+        let done = if self.screen == Screen::Sent { 3 } else { self.at };
+        let (second, wait) = Self::made(payment);
+        // How long the proof takes is said until it is made.
+        let time = match done {
+            0 | 1 => word(wait).to_owned(),
+            2 => String::new(),
+            _ => clock(*seconds),
         };
-        let refused = (self.screen == Screen::Failed).then(|| self.why());
+        let steps = [
+            ("send.step.one", String::new()),
+            (second, time),
+            ("send.step.three", String::new()),
+            ("send.step.four", String::new()),
+        ];
+        let steps = steps.into_iter().enumerate().map(|(at, (name, time))| {
+            let (mark, colour) = match at.cmp(&done) {
+                std::cmp::Ordering::Less => ("\u{25cf}", style::GREEN),
+                std::cmp::Ordering::Equal if failed => ("\u{25cf}", style::WARN),
+                std::cmp::Ordering::Equal => ("\u{25cf}", style::INK),
+                std::cmp::Ordering::Greater => ("\u{25cb}", style::DIM),
+            };
+            let name = if at == done && failed { "failed.step" } else { name };
+            let time = if at == done && failed { String::new() } else { time };
+            row![
+                text(mark).color(colour).width(16),
+                text(word(name)).width(Length::Fill),
+                text(time).size(13).color(style::DIM)
+            ]
+            .spacing(12)
+            .into()
+        });
+        let amount = format!("{} {}", wallet::coins(payment.amount), word("unit.nlz"));
+        // A move between the wallet's own balances is no payment, here as on the screen it came from.
+        let moved = self.from == Screen::Move;
+        let refused = failed.then(|| self.why());
         let progress = column![
             text(title).size(24).color(style::HEAD),
             text(lead).color(style::MUTED),
             text(amount).size(34).color(style::HEAD),
             Column::with_children(steps).spacing(12),
         ]
+        .push(
+            self.sent
+                .1
+                .filter(|_| self.screen == Screen::Sent)
+                .map(|relays| text(told(relays)).color(if relays.confirmed { style::GREEN } else { style::MUTED })),
+        )
         .push(refused)
-        .push(next)
+        .push(self.onward(moved))
         .spacing(20);
         // A move into the private balance has no address: the balance it lands in stands for one.
         let to = if payment.to.is_empty() { word(payment.into()).to_owned() } else { short(&payment.to) };
@@ -2345,6 +2462,7 @@ impl App {
                 .align_y(Alignment::Center),
             row![space().width(Length::Fill), all],
         ]
+        .push(self.short().map(|short| text(short).size(13).color(style::WARN)))
         .spacing(12);
         let arriving = if self.fields[1].0.is_empty() { "0" } else { &self.fields[1].0 };
         let to_half = column![
@@ -2408,7 +2526,8 @@ impl App {
 
     /// Activity: the lines, filtered, each its kind, block, state and amount; the one opened beside them.
     fn listed(&self) -> Element<'_, Message> {
-        let (entries, shown, picked) = &self.activity;
+        let (_, shown, picked) = &self.activity;
+        let entries: Vec<&wallet::Entry> = self.lines().collect();
         let tab = |which: Shown, name: &'static str| {
             button(text(word(name))).style(style::seg(*shown == which)).padding([7, 18]).on_press(Message::Show(which))
         };
@@ -2425,8 +2544,6 @@ impl App {
         let when = |entry: &wallet::Entry| {
             entry.block.map_or_else(String::new, |block| format!("{} {block}", word("activity.block")))
         };
-        let state =
-            |entry: &wallet::Entry| word(if entry.mined { "activity.state.mined" } else { "activity.state.waiting" });
         let head = |name: &'static str| cap(name);
         let lines = entries
             .iter()
@@ -2441,11 +2558,11 @@ impl App {
                 let lit = if entry.came { style::GREEN } else { style::DIM };
                 let ring = container(icon(drawn(entry), 18.0, lit)).style(style::ring).center_x(40).center_y(40);
                 let pill =
-                    container(text(state(entry)).size(12).color(if entry.mined { style::DIM } else { style::INK }))
+                    container(text(stands(entry)).size(12).color(if entry.mined { style::DIM } else { style::INK }))
                         .style(style::pill)
                         .padding([2, 10]);
                 let line = row![
-                    row![ring, column![text(word(entry.kind)), text(entry.memo.clone()).size(13).color(style::DIM)]]
+                    row![ring, column![text(word(entry.kind)), text(under(entry)).size(13).color(style::DIM)]]
                         .spacing(16)
                         .align_y(Alignment::Center)
                         .width(Length::FillPortion(4)),
@@ -2489,11 +2606,14 @@ impl App {
                     text(format!("{} {}", signed(entry), word("unit.nlz"))).size(28).color(style::HEAD),
                     line("send.kind", word(entry.kind).to_owned()),
                 ]
-                // What came in is a note, so in the private balance; what went out, the wallet's list does not say
-                // from which balance.
-                .push(entry.came.then(|| line("activity.detail.into", word("balance.private").to_owned())))
-                .push(line("send.memo", entry.memo.clone()))
-                .push(line("activity.block", entry.block.map_or_else(String::new, |block| block.to_string())))
+                // What went out, the wallet's list does not say from which balance.
+                .push(entry.came.then(|| {
+                    let into = if entry.to_public() { "balance.public" } else { "balance.private" };
+                    line("activity.detail.into", word(into).to_owned())
+                }))
+                .push((!entry.memo.is_empty()).then(|| line("send.memo", entry.memo.clone())))
+                .push(entry.relays.map(|relays| note(&told(relays))))
+                .push(entry.block.map(|block| line("activity.block", block.to_string())))
                 .spacing(14),
             )
             .style(style::card)
@@ -2565,17 +2685,31 @@ impl App {
         .into()
     }
 
+    /// What `key` says of a wallet still reading, and how far it has read.
+    fn reading(&self, key: &'static str) -> String {
+        let far = match self.chain {
+            Chain::Reading(Some(at), Some(end)) => {
+                said("home.reading.of", &[("at", &grouped(at)), ("end", &grouped(end.max(at)))])
+            }
+            Chain::Reading(Some(at), None) => said("home.reading.at", &[("at", &grouped(at))]),
+            _ => return word(key).to_owned(),
+        };
+        format!("{} {far}", word(key))
+    }
+
     /// Home: the private balance and the public one.
     fn home(&self) -> Element<'_, Message> {
-        // Nothing is known of them until the chain is read.
+        // Nothing is known of a wallet that may have been paid before: only one made here opens with its balances.
         let unread = || ("\u{2026}".to_owned(), "\u{2026}".to_owned());
         let (private, public) = self.balances.clone().unwrap_or_else(unread);
         let state = match self.chain {
-            Chain::Reading(_) if self.balances.is_none() => Some(note(word("home.reading"))),
+            Chain::Reading(..) if self.balances.is_none() => Some(note(&self.reading("home.reading"))),
             Chain::Unreachable => Some(note(word("home.unreachable"))),
-            _ if !self.read() => Some(note(word("home.stale"))),
+            _ if !self.read() => Some(note(&self.reading("home.stale"))),
             _ => None,
         };
+        // An amount from before the chain is read says so beside itself: a payment may have come since.
+        let so_far = self.balances.is_some() && !self.read();
         // A reward is in no balance until it matures: a miner sees it here from the block that found it.
         let mining = self
             .mining
@@ -2590,13 +2724,21 @@ impl App {
             (mining, older) => mining.or(older),
         };
         let balance = |label, drawn, amount: String, said, mining: Option<String>, split: Option<(String, String)>| {
+            let amount = self.amount(amount);
+            // A long amount is drawn smaller, to stay inside its card in the smallest window.
+            let size = match amount.chars().count() {
+                0..=9 => 40,
+                10..=12 => 31,
+                _ => 22,
+            };
             let shown = column![
                 row![cap(label).width(Length::Fill), icon(drawn, 18.0, style::INK)],
                 row![
                     icon::mark(30.0),
-                    text(self.amount(amount)).size(40).color(style::HEAD),
+                    text(amount).size(size).color(style::HEAD),
                     text(word("unit.nlz")).size(20).color(style::DIM),
                 ]
+                .push(so_far.then(|| text(word("home.so_far")).size(13).color(style::HEAD)))
                 .spacing(12)
                 .align_y(Alignment::Center),
                 text(word(said)).size(13).color(style::DIM),
@@ -2634,7 +2776,7 @@ impl App {
             tile(Screen::Receive, "nav.receive", "down"),
             tile(Screen::Move, "nav.move", "swap"),
         ];
-        let recent = (!self.activity.0.is_empty()).then(|| {
+        let recent = self.lines().next().is_some().then(|| {
             let all =
                 row![text(word("home.all")), icon("right", 18.0, style::INK)].spacing(8).align_y(Alignment::Center);
             let all = button(all).style(style::plain).padding([9, 18]).on_press(Message::Go(Screen::Activity));
@@ -2642,11 +2784,16 @@ impl App {
                 row![text(word("home.recent")).size(16).font(style::BOLD).color(style::HEAD).width(Length::Fill), all]
                     .align_y(Alignment::Center);
             let rule = || container(space()).width(Length::Fill).height(1).style(style::fill(style::LINE)).into();
-            let lines = self.activity.0.iter().take(4).map(|entry| self.listing(entry));
+            let lines = self.lines().take(4).map(|entry| self.listing(entry));
             let lines: Vec<Element<'_, Message>> = lines.flat_map(|line| [rule(), line]).skip(1).collect();
             column![above, Column::with_children(lines)].spacing(4)
         });
         column![].push(state).push(both.spacing(24)).push(tiles.spacing(16)).push(recent).spacing(24).into()
+    }
+
+    /// Activity's lines, the payments arriving first.
+    fn lines(&self) -> impl Iterator<Item = &wallet::Entry> {
+        self.arriving.iter().filter(|entry| entry.came).chain(&self.activity.0)
     }
 
     /// A payment as a line of a list: its kind's icon in a ring, what it was with its memo and block, and its amount
@@ -2656,16 +2803,15 @@ impl App {
         let ring = container(icon(drawn(entry), 18.0, lit)).style(style::ring).center_x(40).center_y(40);
         let block = entry.block.map(|block| format!("{} {}", word("activity.block"), grouped(block)));
         let under: Vec<String> =
-            [Some(entry.memo.clone()).filter(|memo| !memo.is_empty()), block].into_iter().flatten().collect();
+            [Some(under(entry)).filter(|said| !said.is_empty()), block].into_iter().flatten().collect();
         let signed = format!("{}{}", if entry.came { "+" } else { "\u{2212}" }, wallet::coins(entry.amount));
-        let state = word(if entry.mined { "activity.state.mined" } else { "activity.state.waiting" });
         row![
             ring,
             column![text(word(entry.kind)), text(under.join(" \u{b7} ")).size(13).color(style::DIM)]
                 .width(Length::Fill),
             column![
                 text(self.amount(signed)).color(if entry.came { style::GREEN } else { style::INK }),
-                text(state).size(13).color(if entry.mined { style::DIM } else { style::INK }),
+                text(stands(entry)).size(13).color(if entry.mined { style::DIM } else { style::INK }),
             ]
             .align_x(Alignment::End),
         ]
@@ -2756,15 +2902,23 @@ impl App {
             .push((self.asked != Asked::Public).then(|| field(1, "receive.ask.memo", None)))
             .push(note(word("receive.ask.note")))
             .spacing(14);
+        // Who waits for a public payment sees it here as the relays confirm it.
+        let came = || self.arriving.iter().filter(|entry| entry.came);
+        let arriving = came().next().is_some().then(|| {
+            container(Column::with_children(came().map(|entry| self.listing(entry))))
+                .style(style::card)
+                .padding([12, 24])
+                .width(Length::Fill)
+        });
         if !self.can("request") {
-            return container(card).style(style::card).padding(24).max_width(560).into();
+            let card = container(card).style(style::card).padding(24);
+            return column![card].push(arriving).spacing(24).max_width(560).into();
         }
-        row![
+        let cards = row![
             container(card).style(style::card).padding(24).width(Length::FillPortion(3)),
             container(ask).style(style::card).padding(24).width(Length::FillPortion(2)),
-        ]
-        .spacing(24)
-        .into()
+        ];
+        column![cards.spacing(24)].push(arriving).spacing(24).into()
     }
 }
 
@@ -2806,6 +2960,24 @@ fn off<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> impl Fut
 /// The passphrase as a request's field.
 fn pass(passphrase: &Secret) -> (&'static str, wallet::Value<'_>) {
     ("passphrase", wallet::Value::Text(&passphrase.0))
+}
+
+/// Whether `message` comes by itself, at any moment: what went wrong stays on the screen through it, or a person might
+/// never see it.
+const fn quiet(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Tick
+            | Message::Watch
+            | Message::Idle
+            | Message::Ended
+            | Message::Renewed
+            | Message::Price(_)
+            | Message::Calls(_)
+            | Message::Sized(_)
+            | Message::Event(..)
+            | Message::Heard(..)
+    )
 }
 
 /// A message with the service's next event. It holds the events alone, so a service the app lets go ends.
@@ -2862,6 +3034,27 @@ fn drawn(entry: &wallet::Entry) -> &'static str {
         _ if entry.came => "down",
         _ => "up",
     }
+}
+
+/// How a payment stands: in a block, confirmed by the relays and waiting for one, or waiting.
+fn stands(entry: &wallet::Entry) -> &'static str {
+    word(match entry.relays {
+        _ if entry.mined => "activity.state.mined",
+        Some(relays) if relays.confirmed => "activity.state.confirmed",
+        _ => "activity.state.waiting",
+    })
+}
+
+/// What a payment's line says under its kind: how many relays signed it, or its memo.
+fn under(entry: &wallet::Entry) -> String {
+    entry.relays.map_or_else(|| entry.memo.clone(), told)
+}
+
+/// `Confirmed by 3 of 4 relays`, never final, which only a block is; and until the wallet calls the payment confirmed,
+/// `Signed by 1 of 4 relays`.
+fn told(relays: wallet::Relays) -> String {
+    let name = if relays.confirmed { "activity.relays" } else { "activity.relays.signed" };
+    said(name, &[("n", &relays.signed.to_string()), ("all", &relays.of.to_string())])
 }
 
 /// A label: small capitals in the mono font, quiet.
@@ -2957,6 +3150,7 @@ mod tests {
             screen,
             new: true,
             words: Secret(words.to_owned()),
+            born: None,
             fields: if matches!(screen, Screen::Send | Screen::Move) {
                 let mut fields = vec![Secret::default(); FIELDS];
                 (fields[0], fields[1]) = (Secret(public.clone()), Secret("120".to_owned()));
@@ -2969,6 +3163,7 @@ mod tests {
             failure: (screen == Screen::Failed)
                 .then(|| Refusal { code: "funds".to_owned(), message: "too little".to_owned() }),
             balances: Some(("442.225".to_owned(), "150".to_owned())),
+            public_ready: 15_000_000_000,
             moves: (u64::from(screen == Screen::Send) * 3, false),
             mining: (screen == Screen::Home).then(|| ("22.5".to_owned(), 806)),
             older: None,
@@ -3027,6 +3222,9 @@ mod tests {
             turned: None,
             size: Some(38_000_000),
             just: None,
+            arriving: Vec::new(),
+            at: 0,
+            sent: (String::new(), None),
             activity: (
                 wallet::entries(
                     &rpc::parse(
@@ -3186,8 +3384,9 @@ mod tests {
     /// person or a script appends to `NULL0Z_WALK/../steps`, one a line: the emulator's own (`click "Continue"`,
     /// `click (300, 400)`, `type "words"`, `type enter`, `expect "Home"`), or `shot <name>`, the screen to
     /// `<name>-tiny-skia.png`, `pump <seconds>`, `wait "<text>" <seconds>`, `close` (the window's close button),
-    /// `tray quit` (Quit on the icon in the notification area, which the app has here as it runs) and `quit`. What
-    /// each did goes to the log beside them.
+    /// `tray quit` (Quit on the icon in the notification area, which the app has here as it runs), `new wallet` (on
+    /// the first screen: a wallet made and its words typed back, none of them drawn or written) and `quit`. What each
+    /// did goes to the log beside them. The window is 720 high, or `NULL0Z_TALL`.
     #[test]
     #[ignore = "drives the real programs: NULL0Z_WALK, with wallet, node and nlz-router beside the test"]
     fn walk() {
@@ -3199,6 +3398,7 @@ mod tests {
 
         let folder = PathBuf::from(std::env::var("NULL0Z_WALK").expect("NULL0Z_WALK"));
         let steps = folder.with_file_name("steps");
+        let tall: f32 = std::env::var("NULL0Z_TALL").map_or(720.0, |tall| tall.parse().expect("a height"));
         let mut log = std::fs::File::create(steps.with_extension("log")).expect("the log");
         let boot = move || {
             let mut app = App::at(folder.clone());
@@ -3208,7 +3408,7 @@ mod tests {
         let program =
             iced::application(boot, App::update, App::view).theme(|_: &App| style::theme()).default_font(style::SANS);
         let (sender, mut events) = mpsc::channel(100);
-        let mut emulator = Emulator::new(sender, &program, Mode::Immediate, (1040.0, 720.0).into());
+        let mut emulator = Emulator::new(sender, &program, Mode::Immediate, (1040.0, tall).into());
         // Every action the app's tasks make is done; an instruction's own end says whether it found its target.
         let mut pump = |emulator: &mut Emulator<_>, seconds: f64| {
             let (until, mut found) = (Instant::now() + Duration::from_secs_f64(seconds), None);
@@ -3241,10 +3441,21 @@ mod tests {
                 emulator.update(&program, message);
                 pump(&mut emulator, 0.5);
                 "done".to_owned()
+            } else if step == "new wallet" {
+                let (words, born) = wallet::made().expect("words");
+                let typed = CHECKED.map(|n| words.0.split_whitespace().nth(n - 1).expect("24 words").to_owned());
+                emulator.update(&program, Message::Made(Ok((words, born))));
+                emulator.update(&program, Message::Next);
+                for (at, typed) in typed.into_iter().enumerate() {
+                    emulator.update(&program, Message::Typed(at, Secret(typed)));
+                }
+                emulator.update(&program, Message::Next);
+                pump(&mut emulator, 0.5);
+                format!("made, its birthday {born:?}")
             } else if let Some(name) = step.strip_prefix("shot ") {
                 // Drawn as the screen test draws, from the emulator's view: its own screenshot spends its cache.
                 let settings = settings();
-                let mut drawn = iced_test::Simulator::with_size(settings, (1040.0, 720.0), emulator.view(&program));
+                let mut drawn = iced_test::Simulator::with_size(settings, (1040.0, tall), emulator.view(&program));
                 let shot =
                     drawn.snapshot(&style::theme()).and_then(|shot| shot.matches_image(steps.with_file_name(name)));
                 format!("{shot:?}")
@@ -3301,7 +3512,7 @@ mod tests {
     #[test]
     fn a_payment_just_sent_is_listed_once() {
         let mut app = on(Screen::Sending);
-        app.paid(Ok(()));
+        app.paid(Ok("ab".to_owned()));
         let sent = |app: &App| {
             app.activity.0.iter().filter(|entry| entry.amount == 12_000_000_000).map(|entry| entry.block).collect()
         };
@@ -3315,7 +3526,7 @@ mod tests {
         app.list([vec![mined], old.clone()].concat());
         assert_eq!(sent(&app), [Some(784), Some(31)]);
         // Read past the height it was sent at, the wallet's own list is all.
-        app.paid(Ok(()));
+        app.paid(Ok("ab".to_owned()));
         let _ = app.told(wallet::Event::Node(Chain::Read(785)));
         app.list(old);
         assert_eq!(sent(&app), [Some(31)]);
@@ -3326,16 +3537,18 @@ mod tests {
         let mut app = on(Screen::Sending);
         let (entries, sent) = (app.activity.0.clone(), app.payment.0.clone());
         let _ = app.update(Message::Lock);
-        for late in
-            [Message::Paid(sent.clone(), Ok(())), Message::Listed(entries, true), Message::Own("rnlz1".to_owned())]
-        {
+        for late in [
+            Message::Paid(sent.clone(), Ok("ab".to_owned())),
+            Message::Listed(entries, true),
+            Message::Own("rnlz1".to_owned()),
+        ] {
             let _ = app.update(late);
             assert!(app.screen == Screen::Locked && app.activity.0.is_empty() && app.just.is_none());
             assert!(app.own.is_none() && app.payment.0 == Payment::default());
         }
         // Nor once it is open again.
         app.screen = Screen::Home;
-        let _ = app.update(Message::Paid(sent, Ok(())));
+        let _ = app.update(Message::Paid(sent, Ok("ab".to_owned())));
         assert!(app.screen == Screen::Home && app.just.is_none());
     }
 
@@ -3345,6 +3558,7 @@ mod tests {
         let balances = |reading| wallet::Balances {
             private: "1".to_owned(),
             public: "0".to_owned(),
+            public_ready: 0,
             moves: 0,
             mining: None,
             older: None,
@@ -3369,6 +3583,185 @@ mod tests {
     }
 
     #[test]
+    fn only_words_made_here_have_a_birthday() {
+        let mut app = on(Screen::Setup);
+        let words = vec!["abandon"; 24].join(" ");
+        let _ = app.update(Message::Made(Ok((Secret(words), Some(2_472)))));
+        assert!(app.screen == Screen::Words && app.born == Some(2_472));
+        // Made again after going back, they are as new.
+        let _ = app.update(Message::Back);
+        let _ = app.update(Message::Made(Ok((Secret("harbor velvet".to_owned()), Some(2_472)))));
+        assert!(app.words.0 == "harbor velvet" && app.born == Some(2_472));
+        // Back, and words typed in instead: they may have been paid before.
+        let _ = app.update(Message::Back);
+        let _ = app.update(Message::Chosen(false));
+        let _ = app.update(Message::Next);
+        assert_eq!(app.screen, Screen::Restore);
+        let late = || Message::Made(Ok((Secret("harbor velvet".to_owned()), Some(2_472))));
+        let _ = app.restoring(&vec![Secret("abandon".to_owned()); 24]);
+        let typed = app.words.0.clone();
+        assert!(app.born.is_none() && !typed.is_empty());
+        // Words asked for before that and made only now are not taken, on that screen or the next.
+        let _ = app.update(late());
+        assert!(app.screen == Screen::Restore && app.words.0 == typed && app.born.is_none());
+        // And on to the passphrase with them.
+        let _ = app.update(Message::Done(Ok(())));
+        let _ = app.update(late());
+        assert!(app.screen == Screen::Passphrase && app.words.0 == typed && app.born.is_none());
+        // Closed before the passphrase, the app keeps neither.
+        let app = App::at(std::env::temp_dir().join("null0z-none"));
+        assert!(app.words.0.is_empty() && app.born.is_none());
+    }
+
+    #[test]
+    fn a_wallet_still_reading_says_how_far_it_is() {
+        let mut app = on(Screen::Home);
+        let mut says = |chain| {
+            app.chain = chain;
+            app.reading("home.stale")
+        };
+        let (stale, none) = (word("home.stale"), says(Chain::Reading(None, None)));
+        assert_eq!(none, stale);
+        assert_eq!(says(Chain::Reading(Some(1_650), Some(2_760))), format!("{stale} Read to block 1,650 of 2,760."));
+        // A wallet that does not say where the chain ends, and one read past the end it was told.
+        assert_eq!(says(Chain::Reading(Some(1_650), None)), format!("{stale} Read to block 1,650."));
+        assert!(says(Chain::Reading(Some(2_761), Some(2_760))).ends_with("2,761 of 2,761."));
+    }
+
+    /// Two public payments arriving, one the relays confirmed and one a single relay has signed, and one sent.
+    fn arriving() -> Vec<wallet::Entry> {
+        let entry = |amount, signed, confirmed, came| wallet::Entry {
+            id: if came { "cd" } else { "ab" }.to_owned(),
+            kind: if came { "activity.kind.received" } else { "activity.kind.sent_public" },
+            amount,
+            came,
+            block: None,
+            mined: false,
+            memo: String::new(),
+            relays: Some(wallet::Relays { signed, of: 4, confirmed }),
+        };
+        vec![
+            entry(50_000_000, 3, true, true),
+            entry(1_200_000_000, 1, false, true),
+            entry(12_000_000_000, 3, true, false),
+        ]
+    }
+
+    #[test]
+    fn a_payment_arriving_is_shown_while_the_wallet_is_open() {
+        let mut app = on(Screen::Home);
+        let told = || wallet::Event::Arriving(arriving());
+        let _ = app.told(told());
+        let first = app.lines().next().expect("a line");
+        assert_eq!((under(first).as_str(), stands(first)), ("Confirmed by 3 of 4 relays", "Confirmed"));
+        let waiting = &app.arriving[1];
+        assert_eq!((under(waiting).as_str(), stands(waiting)), ("Signed by 1 of 4 relays", "Waiting"));
+        // The same list again changes nothing; one that leaves it is gone.
+        app.activity.2 = Some(1);
+        let _ = app.told(told());
+        assert_eq!(app.activity.2, Some(1));
+        let _ = app.told(wallet::Event::Arriving(vec![]));
+        assert_eq!(app.arriving, []);
+        // Nothing arrives on the lock screen, or stays behind it.
+        let _ = app.told(told());
+        let _ = app.update(Message::Lock);
+        assert_eq!(app.arriving, []);
+        let _ = app.told(told());
+        assert_eq!(app.arriving, []);
+    }
+
+    #[test]
+    fn a_payment_that_may_have_left_is_not_offered_again() {
+        let refused = |code: &str| {
+            let mut app = on(Screen::Sending);
+            app.paid(Err(Refusal { code: code.to_owned(), message: String::new() }));
+            app.standing().1
+        };
+        let nothing = "Nothing left your wallet";
+        for code in ["unread", "relays", "funds", "moving", "address", "amount", "memo", "processor"] {
+            assert!(refused(code).contains(nothing), "{code}");
+        }
+        for code in ["node", "waits", "call", "ended", "new"] {
+            assert!(!refused(code).contains(nothing), "{code}");
+        }
+        // Waiting, it has no button that sends it again, though a passphrase is typed.
+        let mut app = on(Screen::Failed);
+        for (code, sends) in [("waits", false), ("node", true)] {
+            app.failure = Some(Refusal { code: code.to_owned(), message: String::new() });
+            app.fields[3] = Secret("typed".to_owned());
+            let mut drawn = iced_test::simulator(app.view());
+            assert_eq!(drawn.find(word("failed.again")).is_ok(), sends, "{code}");
+            assert_eq!(drawn.find(word("failed.change")).is_ok(), sends, "{code}");
+            assert_eq!(drawn.find(word("waits.activity")).is_ok(), !sends, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_wallet_that_ends_while_it_pays_sends_the_person_to_activity() {
+        for (screen, warns) in [(Screen::Sending, true), (Screen::Home, false)] {
+            let mut app = on(screen);
+            let _ = app.told(wallet::Event::Ended);
+            let said = app.error.as_deref().expect("a line on the lock screen");
+            assert!(app.screen == Screen::Locked && said.contains("Look in Activity") == warns, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_payment_shows_the_step_it_is_at() {
+        let mut app = on(Screen::Sending);
+        assert_eq!(app.at, 0, "getting ready until the wallet says more");
+        for at in [1, 2] {
+            let _ = app.told(wallet::Event::Step(at));
+            assert_eq!(app.at, at);
+            // The time the proof takes goes once it is made.
+            let wait = word(App::made(&app.payment.0).1);
+            assert_eq!(iced_test::simulator(app.view()).find(wait).is_ok(), at == 1);
+        }
+        app.paid(Err(Refusal { code: "relays".to_owned(), message: String::new() }));
+        assert!(app.screen == Screen::Failed && app.at == 2, "refused in the step it had reached");
+    }
+
+    #[test]
+    fn a_payment_sent_shows_the_relays_word_and_keeps_it() {
+        let mut app = on(Screen::Sending);
+        app.paid(Ok("ab".to_owned()));
+        assert!(app.screen == Screen::Sent && app.sent.1.is_none());
+        let _ = app.told(wallet::Event::Arriving(arriving()));
+        assert!(app.sent.1.is_some_and(|relays| relays.confirmed && relays.signed == 3));
+        // Its own line is Activity's, not one arriving; and once a block holds it the word stays.
+        assert!(app.lines().all(|entry| entry.id != "ab"));
+        let _ = app.told(wallet::Event::Arriving(vec![]));
+        assert!(app.sent.1.is_some());
+        // Mined, the wallet lists it and the word stays; spent otherwise, it lists it no more and the word goes.
+        let mined = wallet::Entry { relays: None, block: Some(785), mined: true, ..arriving().remove(2) };
+        app.list(vec![mined]);
+        assert!(app.sent.1.is_some());
+        app.list(vec![]);
+        assert!(app.sent.1.is_none());
+        // Another payment's word is not this one's.
+        app.paid(Ok("ef".to_owned()));
+        let _ = app.told(wallet::Event::Arriving(arriving()));
+        assert!(app.sent.1.is_none());
+    }
+
+    #[test]
+    fn public_coins_in_a_waiting_payment_are_not_offered() {
+        let mut app = on(Screen::Move);
+        (app.shielding, app.public_ready) = (true, 4_000_000_000);
+        app.fields[1] = Secret("39".to_owned());
+        assert!(app.short().is_none() && app.payment().is_some());
+        // In the balance, but not free until the payment before it is mined.
+        app.fields[1] = Secret("120".to_owned());
+        assert_eq!(app.short().as_deref(), Some(word("send.error.waiting")));
+        assert!(app.payment().is_none());
+        // More than the balance has.
+        app.fields[1] = Secret("151".to_owned());
+        assert!(app.short().is_some_and(|said| said.contains("150 NLZ in your public balance")));
+        app.all(0, false);
+        assert_eq!(app.fields[1].0, "40");
+    }
+
+    #[test]
     fn words_checked_after_going_back_open_nothing() {
         let mut app = on(Screen::Locked);
         let _ = app.update(Message::Forgot);
@@ -3377,6 +3770,38 @@ mod tests {
         let _ = app.update(Message::Back);
         let _ = app.update(Message::Done(Ok(())));
         assert!(app.screen == Screen::Locked && app.words.0.is_empty());
+        // Refused, they say nothing on the lock screen and leave the passphrase typed there, and Open works again.
+        app.busy = Some(Screen::Restore);
+        app.fields[0] = Secret("typed".to_owned());
+        let _ = app.update(Message::Done(Err("not these words".to_owned())));
+        assert!(app.error.is_none() && app.busy.is_none() && app.fields[0].0 == "typed");
+        // Nor do they answer for the words typed next.
+        let _ = app.update(Message::Forgot);
+        let _ = app.update(Message::Done(Ok(())));
+        let _ = app.update(Message::Done(Err("not these words".to_owned())));
+        assert!(app.screen == Screen::Restore && app.error.is_none());
+        // A passphrase refused after "Forgot it?" is not said of the words; on its own screen it is.
+        for (asked, said) in [(Screen::Locked, false), (Screen::Restore, true)] {
+            app.busy = Some(asked);
+            let _ = app.update(Message::Opened(Err("not this passphrase".to_owned())));
+            assert_eq!(app.error.is_some(), said);
+        }
+    }
+
+    #[test]
+    fn what_went_wrong_stays_until_the_person_acts() {
+        let mut app = on(Screen::Restore);
+        app.error = Some("not these words".to_owned());
+        let step = Message::Event(0, wallet::Event::Step(1));
+        for message in [Message::Renewed, Message::Watch, Message::Tick, Message::Idle, step] {
+            let _ = app.update(message);
+            assert!(app.error.is_some());
+        }
+        // An answer from before the wallet locked is as quiet.
+        let _ = app.update(Message::Listed(Vec::new(), true));
+        assert!(app.error.is_some());
+        let _ = app.update(Message::Typed(0, Secret("harbor".to_owned())));
+        assert!(app.error.is_none());
     }
 
     /// The app on `screen` as the picture `name` shows it.
@@ -3385,15 +3810,31 @@ mod tests {
         if name == "failed-no-relays" {
             app.failure = Some(Refusal { code: "relays".to_owned(), message: "relays: fewer than three".to_owned() });
         }
-        if matches!(name, "node" | "mining" | "mining-off") {
-            // No node is started: a process that has ended stands for one, and the log is the test's.
+        if name == "failed-waits" {
+            app.failure = Some(Refusal { code: "waits".to_owned(), message: String::new() });
+        }
+        if matches!(name, "node" | "node-starting" | "mining" | "mining-off") {
+            // No node is started: a process that has ended stands for one, and the log is the test's, or still empty.
             app.node.0 = Some(ended());
-            app.node.2 = node::seen(&log_drawn());
+            app.node.2 = if name == "node-starting" { node::Seen::default() } else { node::seen(&log_drawn()) };
             app.node.1 = name != "mining-off";
         }
         app.died = name == "run-died";
+        app.at = match name {
+            "sending-ready" => 0,
+            "failed-waits" => 2,
+            _ => 1,
+        };
         if matches!(name, "home-stale" | "activity-stale" | "activity-unread") {
             app.fresh = (false, false);
+        }
+        if name == "move-waiting" {
+            (app.shielding, app.public_ready) = (true, 4_000_000_000);
+        }
+        if name.ends_with("-arriving") {
+            app.arriving = arriving();
+            app.activity.2 = Some(0);
+            app.sent.1 = app.arriving[2].relays;
         }
         if name == "activity-unread" {
             app.activity.0.clear();
@@ -3429,8 +3870,19 @@ mod tests {
             }
             app.error = Some(said("first.restore.wrong", &[("n", "7")]));
         }
+        if name == "home-long" {
+            app.balances = Some(("89.8958675".to_owned(), "13770.45123456".to_owned()));
+        }
         if name == "home-reading" {
-            (app.balances, app.mining, app.chain) = (None, None, Chain::Reading(None));
+            (app.balances, app.mining, app.chain) = (None, None, Chain::Reading(Some(708), Some(2_760)));
+            app.later = None;
+            app.activity.0.clear();
+        }
+        if name == "home-new" {
+            (app.balances, app.mining) = (Some(("0".to_owned(), "0".to_owned())), None);
+            app.later = None;
+            (app.chain, app.fresh) = (Chain::Reading(Some(1_650), Some(2_760)), (false, false));
+            app.activity.0.clear();
         }
         if name.ends_with("-renewing") {
             (app.moves, app.older) = ((2, true), Some("22.05".to_owned()));
@@ -3453,21 +3905,30 @@ mod tests {
             (Screen::Locked, "locked"),
             (Screen::Home, "home"),
             (Screen::Home, "home-reading"),
+            (Screen::Home, "home-long"),
+            (Screen::Home, "home-new"),
             (Screen::Home, "home-stale"),
+            (Screen::Home, "home-arriving"),
+            (Screen::Sent, "sent-arriving"),
+            (Screen::Receive, "receive-arriving"),
+            (Screen::Activity, "activity-arriving"),
             (Screen::Activity, "activity-stale"),
             (Screen::Activity, "activity-unread"),
             (Screen::Receive, "receive"),
             (Screen::Send, "send"),
             (Screen::Sending, "sending"),
+            (Screen::Sending, "sending-ready"),
             (Screen::Sent, "sent"),
             (Screen::Failed, "failed"),
             (Screen::Move, "move"),
             (Screen::Activity, "activity"),
             (Screen::Node, "run"),
             (Screen::Failed, "failed-no-relays"),
+            (Screen::Failed, "failed-waits"),
             (Screen::Network, "network"),
             (Screen::Network, "network-connecting"),
             (Screen::Node, "node"),
+            (Screen::Node, "node-starting"),
             (Screen::Node, "run-asking"),
             (Screen::Node, "run-died"),
             (Screen::Node, "node-stopping"),
@@ -3483,6 +3944,7 @@ mod tests {
             (Screen::Restore, "restore-wrong"),
             (Screen::Send, "send-passphrase-wrong"),
             (Screen::Move, "move-renewing"),
+            (Screen::Move, "move-waiting"),
             (Screen::Home, "home-renewing"),
         ];
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("screens");

@@ -27,8 +27,7 @@ pub type Heard = Arc<Mutex<mpsc::Receiver<Said>>>;
 
 /// Starts NLZ Router with no window of its own, and a thread that reads what it prints.
 pub fn start() -> Result<(Child, Heard), String> {
-    let beside = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("nlz-router");
-    let mut router = Command::new(beside.with_extension(std::env::consts::EXE_EXTENSION));
+    let mut router = Command::new(crate::wallet::beside("nlz-router")?);
     router.arg("--browser").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut router, 0x0800_0000);

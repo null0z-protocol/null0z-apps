@@ -68,6 +68,20 @@ pub fn run(args: &[&str], input: Option<&Secret>) -> Result<String, String> {
     }
 }
 
+/// A new wallet's words, with its birthday: the height below which it was paid nothing, from which it reads the
+/// chain and opens with its balance at once. With no state in the release that is the first block; a wallet program
+/// that does not say it gives none, and the wallet reads the chain whole.
+pub fn made() -> Result<(Secret, Option<u64>), String> {
+    // Asked before the words are made, so the height is never above what they can have been paid at.
+    let height = run(&["birthday"], None).ok().and_then(|said| born(&said));
+    Ok((Secret(run(&["new"], None)?), height))
+}
+
+/// The height `wallet birthday` printed, the first block if it printed nothing.
+fn born(said: &str) -> Option<u64> {
+    if said.trim().is_empty() { Some(0) } else { said.trim().parse().ok() }
+}
+
 /// Readies the folder as `start`'s first run does: the release's peers copied once, Run a node off.
 pub fn settle(folder: &Path) -> Result<(), String> {
     let settled = || -> std::io::Result<()> {
@@ -119,10 +133,17 @@ fn answers(node: &str) -> bool {
     place.to_socket_addrs().is_ok_and(|mut all| all.any(|at| TcpStream::connect_timeout(&at, within).is_ok()))
 }
 
+/// The program `name` beside this one. Missing, the likeliest reason is an app opened from inside its zip, where
+/// Windows unpacks it alone, so that is what is said.
+pub fn beside(name: &str) -> Result<PathBuf, String> {
+    let path = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(name);
+    let path = path.with_extension(std::env::consts::EXE_EXTENSION);
+    if path.exists() { Ok(path) } else { Err(crate::words::said("error.beside", &[("name", name)])) }
+}
+
 /// The wallet program, beside this one, to be started with no window of its own.
 fn program() -> Result<Command, String> {
-    let beside = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("wallet");
-    let mut wallet = Command::new(beside.with_extension(std::env::consts::EXE_EXTENSION));
+    let mut wallet = Command::new(beside("wallet")?);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut wallet, 0x0800_0000);
     Ok(wallet)
@@ -196,10 +217,15 @@ pub struct Refusal {
 }
 
 /// What the service tells unasked.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Event {
     /// How it stands with the chain.
     Node(Chain),
+    /// The public payments that relays have signed and no block holds yet, all of them: those coming to this wallet,
+    /// and its own.
+    Arriving(Vec<Entry>),
+    /// The step a payment is at, counted from 0: made ready, proven or signed, sent.
+    Step(usize),
     /// It sat idle and wiped what it kept.
     Locked,
     /// It ended.
@@ -209,9 +235,9 @@ pub enum Event {
 /// How the service stands with the chain.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Chain {
-    /// Reading it, to this height if the service says one: minutes the first time, and nothing is known of the
-    /// balances until it is done.
-    Reading(Option<u64>),
+    /// Reading it, to this height of the second, the chain's last block, as far as the service says them: minutes
+    /// the first time, and a payment made since is not known until it is done.
+    Reading(Option<u64>, Option<u64>),
     /// Read to the node's last block, at this height.
     Read(u64),
     /// The node cannot be reached; the service tries again every ten seconds.
@@ -261,19 +287,27 @@ impl Service {
                 let Some(json) = rpc::parse(&line) else { continue };
                 let told = match (json.get("id").number(), json.get("event").text()) {
                     (Some(id), None) => {
+                        // Told with the events, so the last list the wallet wrote is the last the app hears.
+                        if let Some(list) = arriving(json.get("ok")) {
+                            let _ = tell.send(Event::Arriving(list));
+                        }
                         if let Some(to) = held(&waiting).remove(&id) {
                             let _ = to.send(answer(json));
                         }
                         continue;
                     }
+                    // Before its proof a payment waits for the chain to be read (`reading`, `chain`), its first step.
+                    (Some(_), Some("proving")) => Event::Step(1),
+                    (Some(_), Some("sending")) => Event::Step(2),
                     (None, Some("node")) => Event::Node(match json.get("state").text() {
                         Some("up_to_date") => {
                             reads.fetch_add(1, Ordering::Relaxed);
                             Chain::Read(json.get("height").number().unwrap_or(0))
                         }
                         Some("unreachable") => Chain::Unreachable,
-                        _ => Chain::Reading(json.get("height").number()),
+                        _ => Chain::Reading(json.get("height").number(), json.get("end").number()),
                     }),
+                    (None, Some("arriving")) => Event::Arriving(arriving(&json).unwrap_or_default()),
                     (None, Some("locked")) => Event::Locked,
                     _ => continue,
                 };
@@ -380,7 +414,14 @@ fn answer(json: Json) -> Answer {
             "ok" => return Ok(value),
             "error" => {
                 let text = |key| value.get(key).text().unwrap_or_default().to_owned();
-                return Err(Refusal { code: text("code"), message: plain(text("message")) });
+                let (code, message) = (text("code"), text("message"));
+                // The wallet has one code for a node out of reach and for a chain it still reads: told apart here, as
+                // only the first may have let a payment leave.
+                if code == "node" && message.contains("not read yet") {
+                    let message = crate::words::word("send.reading").to_owned();
+                    return Err(Refusal { code: "unread".to_owned(), message });
+                }
+                return Err(Refusal { code, message: plain(message) });
             }
             _ => {}
         }
@@ -424,6 +465,8 @@ pub struct Balances {
     pub private: String,
     /// The public balance in NLZ.
     pub public: String,
+    /// What of it can be spent now, in units: less while coins of it are in a payment not yet mined.
+    pub public_ready: u64,
     /// How many older notes move first at the next payment (protocol 15; none before it).
     pub moves: u64,
     /// The mining rewards not yet spendable, in NLZ, and the first block one of them can be spent at.
@@ -456,6 +499,8 @@ pub fn balances(service: &Service) -> Result<Balances, Refusal> {
     Ok(Balances {
         private: coins(private),
         public: coins(units("public")),
+        // An older wallet names no such part.
+        public_ready: ok.get("public_ready").number().unwrap_or_else(|| units("public")),
         moves: units("moves"),
         mining,
         older,
@@ -605,7 +650,7 @@ pub fn pay(
     payment: (&str, u64, &str),
     public: bool,
     direct: bool,
-) -> Result<(), Refusal> {
+) -> Result<String, Refusal> {
     let (to, amount, memo) = payment;
     let shield = public && to.is_empty();
     let mut fields = vec![("passphrase", Value::Text(&passphrase.0)), ("amount", Value::Number(amount))];
@@ -620,7 +665,8 @@ pub fn pay(
     if direct {
         fields.push(("direct", Value::Yes));
     }
-    service.ask(if shield { "move" } else { "send" }, &fields).map(drop)
+    let sent = service.ask(if shield { "move" } else { "send" }, &fields)?;
+    Ok(sent.get("txid").text().unwrap_or_default().to_owned())
 }
 
 /// The most transactions one opening of the wallet moves older coins with.
@@ -699,6 +745,8 @@ pub fn public(address: &str) -> bool {
 /// A line of Activity: a payment sent or moved, or a note or coin received, as the wallet lists them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
+    /// The wallet's name for it: for a payment, its transaction's ID.
+    pub id: String,
     /// What it was, as a name in the words file: `activity.kind.sent`, `.received` or `.mined`.
     pub kind: &'static str,
     /// Its amount in units.
@@ -711,6 +759,45 @@ pub struct Entry {
     pub mined: bool,
     /// Its memo.
     pub memo: String,
+    /// The relays that confirmed it while no block holds it, if the wallet says.
+    pub relays: Option<Relays>,
+}
+
+impl Entry {
+    /// Whether what came in is in the public balance: a coin there goes by its transaction's ID and its place in it,
+    /// `<txid>:<place>`, a private one by a number; and the relays confirm public payments alone.
+    pub fn to_public(&self) -> bool {
+        self.came && (self.relays.is_some() || self.id.contains(':'))
+    }
+}
+
+/// The relays' word on a public payment that no block holds yet. It is never final: only a block is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Relays {
+    /// How many signed it.
+    pub signed: u64,
+    /// How many are registered.
+    pub of: u64,
+    /// Whether those that signed hold enough of the bonds, as the wallet judges it.
+    pub confirmed: bool,
+}
+
+/// The relays' word in an item of the wallet's lists; none in an older wallet's.
+fn relays(item: &Json) -> Option<Relays> {
+    let (signed, of) = (item.get("signed").number()?, item.get("relays").number()?);
+    Some(Relays { signed, of, confirmed: matches!(item.get("confirmed"), Json::Bool(true)) })
+}
+
+/// The payments arriving that an answer or an event names, as lines of Activity; none if it names no such list.
+fn arriving(json: &Json) -> Option<Vec<Entry>> {
+    let Json::List(items) = json.get("arriving") else { return None };
+    let entry = |item: &Json| {
+        let (id, amount, relays) = (item.get("txid").text()?.to_owned(), item.get("amount").number()?, relays(item));
+        let came = !matches!(item.get("sent"), Json::Bool(true));
+        let kind = if came { "activity.kind.received" } else { "activity.kind.sent_public" };
+        Some(Entry { id, kind, amount, came, block: None, mined: false, memo: String::new(), relays })
+    };
+    Some(items.iter().filter_map(entry).collect())
 }
 
 /// Activity, newest first: the service's `activity`, but for payments the chain dropped. A payment to the wallet's
@@ -736,6 +823,7 @@ pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
         };
         let state = item.get("state").text()?;
         (state != "dropped").then(|| Entry {
+            id: item.get("id").text().unwrap_or_default().to_owned(),
             kind,
             // A move between the wallet's own pools costs it the fee alone.
             amount: item.get(if kind == "activity.kind.moved" { "fee" } else { "amount" }).number().unwrap_or(0),
@@ -743,6 +831,7 @@ pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
             block: item.get("height").number(),
             mined: state == "mined",
             memo: item.get("memo").text().unwrap_or_default().to_owned(),
+            relays: relays(item).filter(|_| state == "waiting"),
         })
     };
     let mut entries: Vec<Entry> = items.iter().filter_map(entry).collect();
@@ -754,6 +843,20 @@ pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chain_still_read_is_no_fault_of_the_node() {
+        let refused = |message: &str| {
+            let said = format!(r#"{{"id":1,"error":{{"code":"node","message":"{message}"}}}}"#);
+            answer(rpc::parse(&said).expect("JSON")).expect_err("refused").code
+        };
+        assert_eq!([refused("the chain is not read yet"), refused("no answer")], ["unread", "node"]);
+    }
+
+    #[test]
+    fn a_new_wallets_birthday_is_the_height_said_or_the_first_block() {
+        assert_eq!([born("2472\n"), born(""), born("usage: wallet")], [Some(2_472), Some(0), None]);
+    }
 
     /// Whether words are this wallet's, live, in `NULL0Z_LIVE`, a folder with `peers` alone: a wallet is made there, its
     /// words are told from another's once it has a store, open or locked, and by a service started to ask.
@@ -838,6 +941,30 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_program_is_named_with_what_to_do() {
+        let said = beside("no-such-program").expect_err("missing");
+        assert!(said.contains("no-such-program") && said.contains("Unpack the whole zip"), "{said}");
+    }
+
+    #[test]
+    fn a_payment_arriving_carries_the_relays_word() {
+        let read = |text: &str| arriving(&rpc::parse(text).expect("JSON"));
+        let list = read(
+            r#"{"event":"arriving","arriving":[
+            {"txid":"ab","amount":50000000,"signed":3,"relays":4,"confirmed":true,"sent":false},
+            {"txid":"ef","amount":70000000,"signed":1,"relays":4,"confirmed":false,"sent":true},{"txid":"cd","signed":1}]}"#,
+        );
+        let list = list.expect("a list");
+        assert_eq!(list.len(), 2, "one without an amount is left out");
+        assert_eq!((list[1].id.as_str(), list[1].came), ("ef", false));
+        assert_eq!(list[0].relays, Some(Relays { signed: 3, of: 4, confirmed: true }));
+        assert_eq!((list[0].amount, list[0].came, list[0].block), (50_000_000, true, None));
+        assert!(list[0].to_public() && !list[1].to_public());
+        assert_eq!(read(r#"{"private":1}"#), None, "an older wallet's balance");
+        assert_eq!(read(r#"{"arriving":[]}"#), Some(vec![]));
+    }
+
+    #[test]
     fn activity_is_read_from_the_services_answer() {
         let ok = rpc::parse(
             r#"{"items":[
@@ -847,6 +974,7 @@ mod tests {
             {"kind":"mined","id":"reward-35","amount":2327500000,"fee":0,"height":35,"memo":"","state":"waiting","ripens_at":56},
             {"kind":"received","id":"12","amount":100000000,"fee":0,"height":31,"memo":"Rent, December","state":"mined"},
             {"kind":"sent_public","id":"56","amount":700000000,"fee":1000,"height":29,"memo":"","state":"mined","to":"tnlz1shop"},
+            {"kind":"received","id":"78:1","amount":200000000,"fee":0,"height":28,"memo":"","state":"mined"},
             {"kind":"moved","id":"34","amount":99999000,"fee":1000,"height":30,"memo":"","state":"mined"}]}"#,
         )
         .expect("JSON");
@@ -860,10 +988,17 @@ mod tests {
                 ("activity.kind.mined", 2_327_500_000, Some(35), false),
                 ("activity.kind.received", 100_000_000, Some(31), true),
                 ("activity.kind.sent_public", 700_000_000, Some(29), true),
+                ("activity.kind.received", 200_000_000, Some(28), true),
                 ("activity.kind.moved", 1_000, Some(30), true),
             ]
         );
         assert_eq!(entries[3].memo, "Rent, December");
+        let public: Vec<_> = entries.iter().map(Entry::to_public).collect();
+        assert_eq!(
+            public,
+            [false, false, false, false, false, true, false],
+            "which of them came to the public balance"
+        );
     }
 
     #[test]

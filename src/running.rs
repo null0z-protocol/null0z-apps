@@ -299,7 +299,7 @@ impl App {
         // The chain's height is the one the side list shows, the wallet's; this node's own, while it fetches, is
         // said beneath it.
         let height = match self.chain {
-            Chain::Read(height) | Chain::Reading(Some(height)) => Some(height),
+            Chain::Read(height) | Chain::Reading(Some(height), _) => Some(height),
             _ => seen.height,
         };
         let behind = seen.height.zip(height).filter(|(own, height)| own < height);
@@ -332,8 +332,12 @@ impl App {
             .width(Length::Fill)
         });
         let count = |value: Option<u64>| value.map_or_else(|| "\u{2026}".to_owned(), grouped);
-        let own = behind
-            .map_or_else(|| word("node.up").to_owned(), |(own, _)| said("node.behind", &[("height", &grouped(own))]));
+        // Until the node has said its own height, the one shown is the wallet's, and nothing is known of the node's.
+        let own = match (behind, seen.height) {
+            (Some((own, _)), _) => said("node.behind", &[("height", &grouped(own))]),
+            (None, Some(_)) => word("node.up").to_owned(),
+            (None, None) => word("node.starting").to_owned(),
+        };
         let last = seen
             .last
             .as_ref()

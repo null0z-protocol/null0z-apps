@@ -14,22 +14,28 @@ activity.kind.shielded: Moved to private
 activity.kind.unshielded: Moved to public
 activity.out: Out
 activity.reading: The wallet is still reading. A payment just sent may not be listed yet.
+activity.relays.signed: Signed by {n} of {all} relays
+activity.relays: Confirmed by {n} of {all} relays
+activity.state.confirmed: Confirmed
 activity.state.mined: Mined
 activity.state.waiting: Waiting
 app.title: Null0z
 balance.private: Private
 balance.public: Public
+error.beside: The program {name} is not beside this app. Unpack the whole zip into a folder and open Null0z from there.
+error.ended.paying: The wallet stopped while it was paying. Type your passphrase to open it again. Look in Activity before you send the payment again.
 error.ended: The wallet stopped. Type your passphrase to open it again.
 error.no_node: There is no node to read the chain from. Name one in the file peers.
 failed.again: Try again
 failed.change: Change the payment
 failed.direct.note: Sent directly, the node it goes to sees this computer's address.
 failed.direct: Send it directly
-failed.lead: The node refused it. Nothing left your wallet.
-failed.relays.lead: The wallet could not find three relays, so it did not send. Nothing left your wallet.
+failed.lead: The wallet refused it. Nothing left your wallet.
+failed.node.lead: The node did not take it. Look in Activity before you send it again.
+failed.relays.lead: The wallet could not find three relays, so it did not send. Nothing left your wallet. If you just started a node, try again in ten minutes.
 failed.step: Refused
 failed.title: The payment did not go through
-failed.why: This happens when the fee is too low, the network is busy or a check fails. Trying again often works.
+failed.why: This happens when the fee is too low, the network is busy or a check fails.
 first.back: Back
 first.check.go: Check
 first.check.lead: Type words 4, 11 and 19 from your paper.
@@ -173,11 +179,14 @@ home.private.note: Only you can see this.
 home.private: Private balance
 home.public.note: Anyone can see this.
 home.public: Public balance
-home.reading: The wallet is reading the chain. The first time takes a few minutes; your balances show when it is done.
+home.reading.at: Read to block {at}.
+home.reading.of: Read to block {at} of {end}.
+home.reading: The wallet is reading the chain. Your balances show when it is done.
 home.ready: Ready
 home.recent: Recent activity
 home.renewing: Moving {amount} NLZ from an older pool. Payments wait until it is done.
-home.stale: The wallet is still reading. These amounts are from when it was last open, and a payment just sent may not show yet.
+home.so_far: so far
+home.stale: The wallet is still reading the chain. A payment made since it was last read may not show yet.
 home.unreachable: The wallet cannot reach a node on the network. Check that this computer is online; it keeps trying.
 locked.forgot.other: These are not this wallet's 24 words.
 locked.forgot: Forgot it? Restore from your 24 words
@@ -281,6 +290,7 @@ node.rate: Mining rate
 node.recent.none: No block yet since the node started.
 node.recent: Latest blocks
 node.running: Running since {time}
+node.starting: This computer's node is starting
 node.stop.note: Stopping also stops mining.
 node.stop: Stop the node
 node.stopping.note: It saves its copy of the chain first.
@@ -318,6 +328,7 @@ send.amount: Amount
 send.available: available
 send.error.moving: {ready} NLZ is ready now; the rest is ready in about {wait}.
 send.error.pools: Some coins are moving to the newest pool. Try again in a few minutes.
+send.error.short.public: You have {have} in your public balance, and the fee is up to {fee}.
 send.error.short: You have {have} in your private balance, and the fee is up to {fee}.
 send.error.waiting: A payment you sent is still waiting for a block. The rest of this balance can be spent once it is in one.
 send.fee.most: up to {fee}
@@ -397,3 +408,6 @@ tray.quit: Quit
 unit.nlz: NLZ
 wait.hours: {n} hours
 wait.minutes: {n} minutes
+waits.activity: See activity
+waits.lead: The network did not say it has the payment. Do not send it again. Activity says what becomes of it.
+waits.title: The payment is waiting

@@ -31,8 +31,7 @@ pub fn start(folder: &Path, mine: bool) -> Result<(Child, u16), String> {
     let file = |name: &str| folder.join(name);
     let asked = port(folder);
     let port = free(asked).ok_or_else(|| crate::words::said("node.taken", &[("port", &asked.to_string())]))?;
-    let beside = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("node");
-    let program = beside.with_extension(std::env::consts::EXE_EXTENSION);
+    let program = crate::wallet::beside("node")?;
     let held = ends_with_input(&program);
     let mut node = Command::new(program);
     node.arg(file("chain")).arg(format!("0.0.0.0:{port}"));
