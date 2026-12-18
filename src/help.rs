@@ -8,17 +8,16 @@ use iced::{Alignment, Element, Length};
 type Topic = (&'static str, Option<Screen>, &'static [(&'static str, &'static str)]);
 
 #[rustfmt::skip]
-const TOPICS: [Topic; 12] = [
+const TOPICS: [Topic; 11] = [
     ("help.topic.start", None,                   &[("help.start.q1", "help.start.a1"), ("help.start.q2", "help.start.a2"), ("help.start.q3", "help.start.a3"), ("help.start.q4", "help.start.a4")]),
-    ("nav.home",         Some(Screen::Home),     &[("help.home.q1", "help.home.a1"), ("help.home.q2", "help.home.a2"), ("help.home.q3", "help.home.a3")]),
+    ("nav.home",         Some(Screen::Home),     &[("help.home.q2", "help.home.a2"), ("help.home.q3", "help.home.a3")]),
     ("nav.send",         Some(Screen::Send),     &[("help.send.q1", "help.send.a1"), ("help.send.q2", "help.send.a2"), ("help.send.q3", "help.send.a3"), ("help.send.q4", "help.send.a4"), ("help.send.q5", "help.send.a5")]),
     ("nav.receive",      Some(Screen::Receive),  &[("help.receive.q1", "help.receive.a1"), ("help.receive.q2", "help.receive.a2")]),
     ("help.topic.move",  Some(Screen::Move),     &[("help.move.q1", "help.move.a1"), ("help.move.q2", "help.move.a2"), ("help.move.q3", "help.move.a3"), ("help.move.q4", "help.move.a4")]),
     ("nav.activity",     Some(Screen::Activity), &[("help.activity.q1", "help.activity.a1"), ("help.activity.q2", "help.activity.a2")]),
     ("nav.run",          Some(Screen::Node),     &[("help.run.q1", "help.run.a1"), ("help.run.q2", "help.run.a2"), ("help.run.q3", "help.run.a3")]),
     ("nav.mining",       None,                   &[("help.mining.q1", "help.mining.a1"), ("help.mining.q2", "help.mining.a2"), ("help.mining.q3", "help.mining.a3"), ("help.mining.q4", "help.mining.a4"), ("help.mining.q5", "help.mining.a5")]),
-    ("nav.node",         None,                   &[("help.node.q1", "help.node.a1"), ("help.node.q2", "help.node.a2"), ("help.node.q3", "help.node.a3")]),
-    ("nav.network",      Some(Screen::Network),  &[("help.network.q1", "help.network.a1"), ("help.network.q2", "help.network.a2"), ("help.network.q3", "help.network.a3"), ("help.network.q4", "help.network.a4")]),
+    ("nav.node",         None,                   &[("help.node.q1", "help.node.a1"), ("help.node.q3", "help.node.a3")]),
     ("nav.settings",     Some(Screen::Settings), &[("help.settings.q1", "help.settings.a1"), ("help.settings.q2", "help.settings.a2"), ("help.settings.q3", "help.settings.a3")]),
     ("help.topic.words", None,                   &[("help.words.q1", "help.words.a1"), ("help.words.q2", "help.words.a2"), ("help.words.q3", "help.words.a3"), ("help.words.q4", "help.words.a4")]),
 ];

@@ -25,7 +25,7 @@ cd null0z-apps
 cargo build --release
 ```
 
-The program is `null0z`. It expects the coin's `wallet`, `node` and `nlz-router` programs in the same folder.
+The program is `null0z`. It expects the coin's `wallet` and `node` programs in the same folder.
 
 ## Security
 

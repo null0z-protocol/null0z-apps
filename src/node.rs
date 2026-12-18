@@ -6,7 +6,7 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What a miner of this computer earns a block before the first halving: the subsidy, 25 NLZ, less the treasury's
 /// 6.9% (`money::reward`).
@@ -166,6 +166,42 @@ pub fn seen(log: &str) -> Seen {
     seen
 }
 
+/// The samples an hour holds: the node writes one every ten seconds.
+const HOUR: usize = 360;
+
+/// The miner's rate over each ten seconds, as the node writes it to the file `rate` of its directory (`chain`): read
+/// as it comes, so the chart moves with each sample rather than with the log's minute.
+#[derive(Debug)]
+pub struct Rates {
+    /// Hashes a second, the last hour's, oldest first.
+    pub samples: Vec<u64>,
+    /// When the file was written for the last sample, or when this run began: one written before is an older run's.
+    written: SystemTime,
+}
+
+impl Default for Rates {
+    /// No samples yet, and none from a file written before now.
+    fn default() -> Self {
+        Self { samples: Vec::new(), written: SystemTime::now() }
+    }
+}
+
+impl Rates {
+    /// The rate the node wrote in `folder` since the last sample, if it has: the file is rewritten every ten
+    /// seconds, so a write is a sample and the app's own polling adds none.
+    pub fn read(&mut self, folder: &Path) {
+        let file = folder.join("chain").join("rate");
+        let Ok(written) = fs::metadata(&file).and_then(|meta| meta.modified()) else { return };
+        let rate = fs::read_to_string(&file).ok().and_then(|rate| rate.trim().parse().ok());
+        if let Some(rate) = rate.filter(|_| written > self.written) {
+            self.written = written;
+            self.samples.push(rate);
+            let over = self.samples.len().saturating_sub(HOUR);
+            self.samples.drain(..over);
+        }
+    }
+}
+
 /// How many threads mine, from the file `threads`: one unless it says more.
 pub fn threads(folder: &Path) -> u16 {
     fs::read_to_string(folder.join("threads")).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(1).max(1)
@@ -208,6 +244,37 @@ mod tests {
         let read = seen(&format!("{log}[23:48:02] chain  height 28, 3 peers\n"));
         let known = [(27, "23:48", false), (26, "23:48", false), (25, "23:46", true), (24, "23:48", false)];
         assert_eq!(read.blocks, known.map(|(block, time, own)| (block, at(time), own)));
+    }
+
+    #[test]
+    fn each_write_of_the_rate_is_one_sample_and_an_hour_is_kept() {
+        let folder = std::env::temp_dir().join(format!("null0z-rate-{}", std::process::id()));
+        fs::create_dir_all(folder.join("chain")).unwrap();
+        let file = folder.join("chain").join("rate");
+        let write = |rate: &str, after: u64| {
+            fs::write(&file, rate).unwrap();
+            let at = SystemTime::now() + Duration::from_secs(after);
+            fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+        };
+        // A file an older run left is not read.
+        write("700", 0);
+        fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let mut rates = Rates::default();
+        rates.read(&folder);
+        assert_eq!(rates.samples, [0; 0]);
+        // The first ten seconds' 0 is a sample; read again unwritten, nothing is added; a line's end is no matter.
+        write("0", 10);
+        rates.read(&folder);
+        rates.read(&folder);
+        write("588\n", 20);
+        rates.read(&folder);
+        assert_eq!(rates.samples, [0, 588]);
+        for at in 0..HOUR as u64 {
+            write(&at.to_string(), 30 + at * 10);
+            rates.read(&folder);
+        }
+        assert_eq!((rates.samples.len(), rates.samples[0], rates.samples.last()), (HOUR, 0, Some(&359)));
+        let _ = fs::remove_dir_all(&folder);
     }
 
     #[test]

@@ -13,7 +13,7 @@ activity.kind.sent_public: Sent publicly
 activity.kind.shielded: Moved to private
 activity.kind.unshielded: Moved to public
 activity.out: Out
-activity.reading: The wallet is still reading. A payment just sent may not be listed yet.
+activity.reading: Still reading the chain. A payment sent just now may not be listed yet.
 activity.relays.signed: Signed by {n} of {all} relays
 activity.relays: Confirmed by {n} of {all} relays
 activity.state.confirmed: Confirmed
@@ -22,20 +22,19 @@ activity.state.waiting: Waiting
 app.title: Null0z
 balance.private: Private
 balance.public: Public
-error.beside: The program {name} is not beside this app. Unpack the whole zip into a folder and open Null0z from there.
-error.ended.paying: The wallet stopped while it was paying. Type your passphrase to open it again. Look in Activity before you send the payment again.
+error.beside: {name} is missing from the app's folder. Unpack the whole zip into one folder and open Null0z from there.
+error.ended.paying: The wallet stopped while paying. Type your passphrase to open it. Look in Activity before you send the payment again.
 error.ended: The wallet stopped. Type your passphrase to open it again.
-error.no_node: There is no node to read the chain from. Name one in the file peers.
+error.no_node: No node to read the chain from. Add one to the file peers.
 failed.again: Try again
 failed.change: Change the payment
-failed.direct.note: Sent directly, the node it goes to sees this computer's address.
+failed.direct.note: Sent directly, the node it goes to sees this computer's internet address.
 failed.direct: Send it directly
 failed.lead: The wallet refused it. Nothing left your wallet.
 failed.node.lead: The node did not take it. Look in Activity before you send it again.
-failed.relays.lead: The wallet could not find three relays, so it did not send. Nothing left your wallet. If you just started a node, try again in ten minutes.
+failed.relays.lead: The wallet could not find three relays, so it did not send the payment. Nothing left your wallet. If you just started a node, try again in ten minutes.
 failed.step: Refused
 failed.title: The payment did not go through
-failed.why: This happens when the fee is too low, the network is busy or a check fails.
 first.back: Back
 first.check.go: Check
 first.check.lead: Type words 4, 11 and 19 from your paper.
@@ -43,18 +42,16 @@ first.check.title: Check what you wrote
 first.check.wrong: Word {n} does not match. Look at your paper and type it again.
 first.continue: Continue
 first.help: Help
-first.later: You can change this later on the Mining screen.
 first.of: of
 first.pass.differ: The two are not the same. Type both again.
 first.pass.folder: Your wallet's files
 first.pass.go: Finish
 first.pass.hide: Hide
-first.pass.lead: It locks your 24 words on this computer. You will type it to open the wallet.
-first.pass.note: If you forget the passphrase, you can restore the wallet from your 24 words.
+first.pass.lead: It locks your 24 words on this computer. You type it to open the wallet.
 first.pass.one: Passphrase
 first.pass.short: Use at least {least} characters.
 first.pass.show: Show
-first.pass.strength: Strong enough. Longer is stronger.
+first.pass.strength: Strong enough.
 first.pass.title: Choose a passphrase
 first.pass.two: Type it again
 first.quit: Quit
@@ -63,17 +60,15 @@ first.restore.lead: In the order you wrote them down.
 first.restore.no_wallet: These 24 words do not make a wallet. Check their order against your paper.
 first.restore.title: Type your 24 words
 first.restore.wrong: Word {n} is not one of the words a wallet uses. Check its spelling.
-first.rewards.private.text: Private: only you can see what you have mined.
-first.rewards.public.text: Public: anyone can see it, and where it goes.
 first.role.miner.text: Also mine. Each block found pays {reward} to your wallet.
 first.role.miner: Node and miner
 first.role.node.text: Keep a copy of the chain and help check payments.
 first.role.node: Node
 first.step: Step
 first.wallet.lead: A wallet is kept as 24 words. Whoever has the words has the NLZ.
-first.wallet.new.text: You will get 24 words to write down.
+first.wallet.new.text: You get 24 words to write down.
 first.wallet.new: Make a new wallet
-first.wallet.restore.text: You will type the 24 words of a wallet you already have.
+first.wallet.restore.text: Type the 24 words of a wallet you already have.
 first.wallet.restore: Restore a wallet
 first.wallet.title: Set up your wallet
 first.words.done: I have written them down
@@ -84,10 +79,8 @@ help.activity.a1: Waiting: sent to the network, not yet in a block. Mined: in a 
 help.activity.a2: NLZ from a block you mined can be spent once enough blocks follow it. Home says at which block.
 help.activity.q1: What do Waiting and Mined mean?
 help.activity.q2: Why can't I spend a mined block's NLZ yet?
-help.home.a1: Your private and public balances, and your latest payments.
 help.home.a2: A payment counts once it is in a block.
 help.home.a3: Press the eye at the top right. Press it again to show them.
-help.home.q1: What does Home show?
 help.home.q2: Why is some NLZ waiting?
 help.home.q3: How do I hide the amounts?
 help.mining.a1: Your computer tries to find the next block. Each block it finds pays you new NLZ.
@@ -108,26 +101,16 @@ help.move.q1: Why move NLZ to private?
 help.move.q2: Why move NLZ to public?
 help.move.q3: What can others see?
 help.move.q4: What does it cost?
-help.network.a1: NLZ Router, a part of this app. It lets a browser reach the web through three relays, so that no single one knows both who you are and what you open.
-help.network.a2: Turn it on. The app opens a browser through it; other programs can be pointed at the address the screen shows.
-help.network.a3: Otherwise the browser asks your own provider for each site's name, which shows what you open.
-help.network.a4: Payments and the wallet's reads go through three relays when it knows them. NLZ Router carries what you point at its proxy. The node's links to other nodes are encrypted but direct.
-help.network.q1: What is the private network?
-help.network.q2: How do I use it?
-help.network.q3: Why must the browser send name lookups through it?
-help.network.q4: What goes through relays?
 help.node.a1: A program that keeps a copy of the chain and checks every block and payment. Turn it on with Run a node.
-help.node.a2: Other computers your node is linked to. A healthy node has a few.
 help.node.a3: Mining stops too. The wallet still works: it reads the chain from another node, through relays.
 help.node.q1: What is a node?
-help.node.q2: What are peers?
 help.node.q3: What happens when I stop the node?
 help.open: Open this screen
 help.receive.a1: Your address. Copy it and send it to them, or let them scan the public address's code.
 help.receive.a2: Always, to be paid in private. It is long, so copy it rather than type it.
 help.receive.q1: What do I give the payer?
 help.receive.q2: When do I need the full address?
-help.run.a1: Your wallet then checks the chain itself and asks no one else. It also helps the network.
+help.run.a1: Your wallet then reads the chain from your own node instead of another one.
 help.run.a2: Disk space for the chain, and a computer that is often on. The first catch-up takes a while.
 help.run.a3: Press Stop the node on the Node screen, or turn off Run a node in Settings. Mining stops with it.
 help.run.q1: Why run a node?
@@ -135,7 +118,7 @@ help.run.q2: What does it cost me?
 help.run.q3: How do I stop?
 help.send.a1: Anyone who gives you an address. Paste it into To.
 help.send.a2: Only you and the receiver can see the amount, who paid and who was paid.
-help.send.a3: Your computer proves the payment is valid without showing what is in it. That takes 5 to 10 seconds.
+help.send.a3: Your computer prepares the payment so that nobody else can see what is in it. That takes about 8 to 15 seconds.
 help.send.a4: Only when the receiver asks for it. Everyone can see a public payment, for good.
 help.send.a5: No. Check who you are paying before you send.
 help.send.q1: Who can I pay?
@@ -170,28 +153,25 @@ help.words.q3: What if I lose this computer?
 help.words.q4: What if I lose the words?
 home.all: See all
 home.mining: {amount} NLZ mined, spendable at block {block}
-home.moving.due: {amount}, moves when you next unlock
+home.moving.due: {amount}, moves when you next open the wallet
 home.moving.now: {amount}, moving now
 home.moving.value: {amount}, ready in about {wait}
 home.moving: Moving
-home.older: {amount} NLZ in older coins, not in this balance. They cannot be spent until the wallet moves them.
-home.private.note: Only you can see this.
+home.older: {amount} NLZ in older coins, not in this balance. It can be spent once the wallet moves it.
 home.private: Private balance
-home.public.note: Anyone can see this.
 home.public: Public balance
 home.reading.at: Read to block {at}.
 home.reading.of: Read to block {at} of {end}.
-home.reading: The wallet is reading the chain. Your balances show when it is done.
+home.reading: Reading the chain. Your balances show when it is done.
 home.ready: Ready
 home.recent: Recent activity
-home.renewing: Moving {amount} NLZ from an older pool. Payments wait until it is done.
+home.renewing: Moving {amount} NLZ of older coins. Payments wait until it is done.
 home.so_far: so far
-home.stale: The wallet is still reading the chain. A payment made since it was last read may not show yet.
-home.unreachable: The wallet cannot reach a node on the network. Check that this computer is online; it keeps trying.
+home.stale: Still reading the chain. A recent payment may not show yet.
+home.unreachable: Cannot reach the network. Check that this computer is online. The wallet keeps trying.
 locked.forgot.other: These are not this wallet's 24 words.
 locked.forgot: Forgot it? Restore from your 24 words
 locked.lead: Type your passphrase to open it.
-locked.node: If this computer runs a node, the node keeps running while the wallet is locked.
 locked.open: Open
 locked.title: Wallet locked
 locked.wrong: That passphrase does not open the wallet.
@@ -200,7 +180,6 @@ mark.null: null
 mining.earned.private: To your private balance
 mining.earned.public: To your public balance
 mining.earned: Earned
-mining.fast.note: About six times faster. Uses 2 GB more memory in all.
 mining.fast.off: Off
 mining.fast.on: On
 mining.fast: Fast mode
@@ -208,9 +187,7 @@ mining.found.last: Last one at {time}
 mining.found.since: Since the node started
 mining.found: Blocks found
 mining.hour_ago: 1 hour ago
-mining.idle: Mining gives way to other work on this computer.
 mining.now: now
-mining.off.note: Turn mining on to look for blocks. Each block found pays {reward} to your wallet.
 mining.off: Not mining
 mining.on: Mining
 mining.pace.days: block in {n} days
@@ -218,21 +195,18 @@ mining.pace.note: On average
 mining.pace.unit: block a day
 mining.pace.units: blocks a day
 mining.pace: At this rate
-mining.restart: A change here starts the node again.
+mining.restart: Changing these restarts the node.
 mining.rewards: Rewards go to
-mining.threads.note: More threads mine faster and slow other work.
 mining.threads.of: {n} of {most}
 mining.threads: Threads
 mining.unit: hashes a second
 move.from: From
 move.holds: holds
-move.linked: The same amount moved in and back out soon after links the two addresses.
-move.now: Move now (ties the move to this moment)
-move.shield.seen: Others can see this amount leave your public balance. They cannot see where it goes after that.
+move.linked: Moving an amount in and the same amount back out soon after links the two addresses.
+move.now: Move now
 move.shield: Public to private
 move.title: Move between balances
 move.to: To
-move.unshield.seen: Others can see this amount arrive in your public balance, and where it goes after that.
 move.unshield: Private to public
 nav.activity: Activity
 nav.group.app: This app
@@ -242,47 +216,21 @@ nav.help: Help
 nav.home: Home
 nav.mining: Mining
 nav.move: Move
-nav.network: Private network
 nav.node: Node
 nav.receive: Receive
 nav.run: Run a node
 nav.send: Send
 nav.settings: Settings
-network.browser: Other programs
-network.connecting.text: It is finding three relays to go through. Your browser opens once it is connected.
-network.connecting: Connecting to the private network
-network.copy: Copy
-network.fact.address: Browser address
-network.fact.off: Off
-network.facts: Now
-network.hop.exit: Exit
-network.is_off.text: A browser pointed at it cannot connect. The wallet still sends its payments through relays.
-network.is_off: The private network is off
-network.is_on.text: What you open through it reaches the web through three relays.
-network.is_on: The private network is on
-network.note: Keys never go into a browser. Your wallet stays in this app.
-network.open.note.off: Turns the private network on, then opens your own browser through it.
-network.open: Open a private browser
-network.step.three.text: In Firefox, turn on "Proxy DNS when using SOCKS v5". Without it, your provider sees the name of each site you open.
-network.step.three: Send name lookups through the proxy
-network.step.two: In the program's proxy settings, choose SOCKS5 and type this address
-network.stuck.again: Try again
-network.stuck.one: Check that this computer is online.
-network.stuck.text: No relay it knows can be reached. It has stopped: it never uses relays it does not know. A browser pointed at it shows an error.
-network.stuck.two: Wait a minute, then try again. If it goes on, get the latest version of the app.
-network.stuck: The private network cannot connect
 node.behind: This computer has block {height}, fetching the rest
 node.by.other: Another miner
 node.by.own: This computer
 node.catching.of: Block {height} of {all}
-node.catching.text: The node is checking every block since the first. Balances may be out of date until it is done.
 node.catching: Catching up with the network
 node.col.block: Block
 node.col.by: Found by
 node.col.when: Received
 node.height: Chain height
 node.moved: Port {asked} is taken, so this node listens on {port}.
-node.peers.note: Computers linked to this one
 node.peers: Peers
 node.port: Port {port}
 node.rate.off: Not mining
@@ -291,43 +239,31 @@ node.recent.none: No block yet since the node started.
 node.recent: Latest blocks
 node.running: Running since {time}
 node.starting: This computer's node is starting
-node.stop.note: Stopping also stops mining.
 node.stop: Stop the node
-node.stopping.note: It saves its copy of the chain first.
 node.stopping: Stopping…
 node.taken: Port {port} and the fifteen after it are taken.
 node.up: Up to date
 receive.ask.amount: 0.0000
 receive.ask.memo: What it is for
-receive.ask.note: The request asks for this amount.
 receive.ask: Ask for an amount
 receive.copy: Copy address
 receive.full: Show the full address
 receive.new.none: This wallet has given out all its addresses.
 receive.new: New address
 receive.private.title: Private address
-receive.public.note: Payments to this address arrive in your public balance. Anyone can see them.
 receive.public.title: Public address
 receive.request.copy: Copy request
 receive.request: Payment request
 run.ask.no: Not now
 run.ask.title: What should this computer do?
 run.ask.yes: Start the node
-run.died: The node stopped by itself. Its file node.log, in the data folder, may say why. Turn it on to start it again.
-run.is_off.text: The wallet works without one. It reads the chain from a node on the network, through relays.
+run.died: The node stopped by itself. The file node.log in the data folder may say why.
 run.is_off: This computer does not run a node
-run.mine.text: Each block this computer finds pays {reward} to your wallet.
-run.mine: Mining, if you want it
-run.needs.disk: Disk space for the chain, which grows
-run.needs.on: A computer that is often on
-run.needs: What it needs
-run.node.text: This computer checks every block and payment itself, and helps others do the same.
-run.node: Your own copy of the chain
 send.all: All
 send.amount: Amount
 send.available: available
 send.error.moving: {ready} NLZ is ready now; the rest is ready in about {wait}.
-send.error.pools: Some coins are moving to the newest pool. Try again in a few minutes.
+send.error.pools: Some older coins are still moving. Try again in a few minutes.
 send.error.short.public: You have {have} in your public balance, and the fee is up to {fee}.
 send.error.short: You have {have} in your private balance, and the fee is up to {fee}.
 send.error.waiting: A payment you sent is still waiting for a block. The rest of this balance can be spent once it is in one.
@@ -336,7 +272,6 @@ send.fee: Fee
 send.from: From
 send.keep_open: Keep the app open until the payment is sent.
 send.kind: Kind
-send.memo.hint: Only the receiver can read it
 send.memo: Memo
 send.move: Move
 send.moves.one: An older coin moves first, sent just before this payment, which links the two.
@@ -347,11 +282,10 @@ send.passphrase: Passphrase
 send.paste: Paste
 send.payment: Payment
 send.progress: Sending
-send.public.note: Anyone can see a public payment.
 send.public: Pay publicly
 send.reading: Payments wait until the wallet has read the chain.
 send.renewing: Moving older coins. Payments wait until it is done.
-send.review.busy: The wallet is busy reading the chain. You can move once it is done.
+send.review.busy: The wallet is reading the chain. You can move once it is done.
 send.review.fill: Fill in what is missing to go on.
 send.review.fix: Fix what is marked to go on.
 send.review: Review
@@ -359,7 +293,7 @@ send.step.four: Waiting for the next block
 send.step.one: Getting the payment ready
 send.step.sign: Signing the payment
 send.step.three: Sending it to the network
-send.step.two: Proving the payment
+send.step.two: Making the payment private
 send.to.hint: Private or public address
 send.to: To
 send.total: Total
@@ -375,7 +309,6 @@ settings.data.open: Open folder
 settings.data: Data folder
 settings.lock: Lock when idle
 settings.min: {n} min
-settings.network.note: The test network is for trying things out. Its NLZ cannot be used on the main network.
 settings.network.test: Test
 settings.network: Network
 settings.pass.change: Change
@@ -389,9 +322,7 @@ settings.reads.other: A node on the network, through relays
 settings.reads.own: This computer's node
 settings.reads: The wallet reads the chain from
 settings.rewards: Mining rewards go to
-settings.run.off: Off: this app is a wallet. On: it also keeps a copy of the chain, and can mine.
-settings.run.on: Turning it off stops the node and mining.
-settings.run.stopping: Stopping… The node saves its copy of the chain first.
+settings.run.stopping: Stopping. The node saves the chain first.
 settings.run: Run a node
 settings.wallet: Wallet
 state.block: Block
@@ -409,5 +340,5 @@ unit.nlz: NLZ
 wait.hours: {n} hours
 wait.minutes: {n} minutes
 waits.activity: See activity
-waits.lead: The network did not say it has the payment. Do not send it again. Activity says what becomes of it.
+waits.lead: The network has not confirmed it has the payment. Do not send it again. Activity shows what happens to it.
 waits.title: The payment is waiting

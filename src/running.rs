@@ -1,4 +1,4 @@
-//! Run a node, Mining and Node: what a node is and the switch that starts one, the dialog that asks what it should
+//! Run a node, Mining and Node: the switch that starts a node, the dialog that asks what it should
 //! do, the miner's rate over the last hour with its settings, and what the node's log says of the chain.
 
 use crate::settings::{rule, way};
@@ -58,53 +58,29 @@ fn chart<'a>(rates: &[u64]) -> Svg<'a> {
 }
 
 impl App {
-    /// Run a node while none runs: what one is, the switch that starts it, and what it needs.
+    /// The miner's rate now: the last sample the node wrote, else its log's, which a node that writes none still has.
+    fn rate(&self) -> Option<u64> {
+        self.rates.samples.last().copied().or(self.node.2.rate)
+    }
+
+    /// The rates the chart draws: the samples, else the log's minutes.
+    fn rates(&self) -> &[u64] {
+        if self.rates.samples.is_empty() { &self.node.2.rates } else { &self.rates.samples }
+    }
+
+    /// Run a node while none runs: the switch that starts one, and why the last one stopped if it stopped by itself.
     pub fn run_off(&self) -> Element<'_, Message> {
-        let reward = format!("{} {}", wallet::coins(node::REWARD), word("unit.nlz"));
         let switch = toggler(false).size(22).style(style::switch).on_toggle(|_| Message::Asking(true));
-        let point = |drawn: &'static str, title: &'static str, line: String| {
-            let ground = container(icon(drawn, 18.0, style::MUTED))
-                .style(style::block(style::FIELD, 12.0))
-                .center_x(40)
-                .center_y(40);
-            row![
-                ground,
-                column![text(word(title)).color(style::HEAD), text(line).size(13).color(style::MUTED)].spacing(2)
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center)
-        };
-        let about = column![
-            row![
-                column![
-                    text(word("run.is_off")).size(17).font(style::BOLD).color(style::HEAD),
-                    if self.died {
-                        text(word("run.died")).size(13).color(style::WARN).into()
-                    } else {
-                        note(word("run.is_off.text"))
-                    }
-                ]
+        let about = row![
+            column![text(word("run.is_off")).size(17).font(style::BOLD).color(style::HEAD)]
+                .push(self.died.then(|| text(word("run.died")).size(13).color(style::WARN)))
                 .spacing(4)
                 .width(Length::Fill),
-                switch,
-            ]
-            .spacing(24)
-            .align_y(Alignment::Center),
-            rule(),
-            point("node", "run.node", word("run.node.text").to_owned()),
-            point("pick", "run.mine", said("run.mine.text", &[("reward", &reward)])),
-        ]
-        .spacing(20);
-        let need = |name: &'static str| {
-            row![icon("check", 18.0, style::DIM), text(word(name))].spacing(12).align_y(Alignment::Center)
-        };
-        let needs = column![cap("run.needs"), need("run.needs.disk"), need("run.needs.on")].spacing(14);
-        row![
-            container(about).style(style::card).padding(24).width(Length::FillPortion(3)),
-            container(needs).style(style::card).padding(24).width(Length::FillPortion(2)),
+            switch,
         ]
         .spacing(24)
-        .into()
+        .align_y(Alignment::Center);
+        container(about).style(style::card).padding(24).width(Length::Fill).into()
     }
 
     /// The dialog Run a node's switch opens: a node alone or one that mines, where its rewards go, and Start.
@@ -134,14 +110,9 @@ impl App {
             .padding(10)
             .on_press(Message::Asking(false));
         let rewards = mine.then(|| {
-            column![
-                row![text(word("settings.rewards")).color(style::HEAD).width(Length::Fill), self.rewards()]
-                    .align_y(Alignment::Center),
-                note(word(if self.kept.public { "first.rewards.public.text" } else { "first.rewards.private.text" })),
-            ]
-            .spacing(10)
+            row![text(word("settings.rewards")).color(style::HEAD).width(Length::Fill), self.rewards()]
+                .align_y(Alignment::Center)
         });
-        let later = row![icon("help", 16.0, style::DIM), note(word("first.later"))].spacing(10);
         let no = button(text(word("run.ask.no"))).style(style::tall).padding([14, 22]).on_press(Message::Asking(false));
         let yes = button(text(word("run.ask.yes")).font(style::BOLD)).style(style::act).padding([14, 24]);
         let dialog = column![
@@ -151,7 +122,6 @@ impl App {
             role(mine, true, "first.role.miner", said("first.role.miner.text", &[("reward", &reward)]), "pick"),
         ]
         .push(rewards)
-        .push(later)
         .push(row![space().width(Length::Fill), no, yes.on_press(Message::Start)].spacing(12))
         .spacing(20);
         container(dialog).style(style::dialog).padding(28).max_width(544).into()
@@ -168,7 +138,6 @@ impl App {
     /// Mining: the switch, the rate now and over the last hour, what it has found, and its settings.
     pub fn mining(&self) -> Element<'_, Message> {
         let (seen, on) = (&self.node.2, self.node.1);
-        let reward = format!("{} {}", wallet::coins(node::REWARD), word("unit.nlz"));
         let lit = if on { style::GREEN } else { style::DIM };
         let state = row![
             container(space()).width(8).height(8).style(style::fill(lit)),
@@ -177,7 +146,7 @@ impl App {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
-        let rate = seen.rate.filter(|_| on).unwrap_or(0);
+        let rate = self.rate().filter(|_| on).unwrap_or(0);
         let rate = row![
             text(grouped(rate)).size(56).color(if on { style::HEAD } else { style::DIM }),
             container(text(word("mining.unit")).color(style::DIM)).padding(iced::padding::bottom(12)),
@@ -185,18 +154,15 @@ impl App {
         .spacing(12)
         .align_y(Alignment::End);
         let small = |name: &'static str| text(word(name)).font(style::MONO).size(11).color(style::DIM);
-        let hour = (on && !seen.rates.is_empty()).then(|| {
+        let hour = (on && !self.rates().is_empty()).then(|| {
             column![
-                chart(&seen.rates),
+                chart(self.rates()),
                 row![small("mining.hour_ago"), space().width(Length::Fill), small("mining.now")]
             ]
             .spacing(8)
         });
-        let off = (!on).then(|| note(&said("mining.off.note", &[("reward", &reward)])));
-        let now = container(column![state, rate].push(hour).push(off).spacing(16))
-            .style(style::card)
-            .padding(24)
-            .width(Length::Fill);
+        let now =
+            container(column![state, rate].push(hour).spacing(16)).style(style::card).padding(24).width(Length::Fill);
         let last = seen
             .last
             .as_ref()
@@ -250,14 +216,11 @@ impl App {
             cap("nav.settings"),
             row![head("mining.threads"), stepper].align_y(Alignment::Center),
             Column::with_children(cells).spacing(6),
-            note(word("mining.threads.note")),
             rule(),
             row![head("mining.fast"), fast].align_y(Alignment::Center),
-            note(word("mining.fast.note")),
             rule(),
             row![head("mining.rewards"), self.rewards()].align_y(Alignment::Center),
             note(word("mining.restart")),
-            row![icon("help", 16.0, style::DIM), note(word("mining.idle"))].spacing(10),
         ]
         .spacing(16);
         row![
@@ -284,13 +247,7 @@ impl App {
         // The port the node took, which is the next free one where the asked one was held.
         let port =
             text(said("node.port", &[("port", &self.port().to_string())])).font(style::MONO).size(12).color(style::DIM);
-        column![]
-            .push(since)
-            .push(port)
-            .push(stop)
-            .push(note(word(if stopping { "node.stopping.note" } else { "node.stop.note" })))
-            .push(moved)
-            .spacing(14)
+        column![].push(since).push(port).push(stop).push(moved).spacing(14)
     }
 
     /// Node, while one runs: how far it is, its figures, the latest blocks, and the button that stops it.
@@ -312,12 +269,7 @@ impl App {
                 bar: style::GREEN.into(),
                 border: iced::border::rounded(99),
             });
-            let said = column![
-                text(word("node.catching")).size(17).font(style::BOLD).color(style::HEAD),
-                note(word("node.catching.text"))
-            ]
-            .spacing(4)
-            .width(Length::Fill);
+            let said = text(word("node.catching")).size(17).font(style::BOLD).color(style::HEAD).width(Length::Fill);
             let percent = text(format!("{}%", part / 10)).size(28).color(style::HEAD);
             container(
                 column![
@@ -345,8 +297,8 @@ impl App {
         let rate = if mine { word("mining.unit") } else { word("node.rate.off") };
         let figures = row![
             figure("node.height", count(height), "", own),
-            figure("node.peers", count(seen.peers), "", word("node.peers.note").to_owned()),
-            figure("node.rate", count(seen.rate.filter(|_| mine).or(Some(0))), "", rate.to_owned()),
+            figure("node.peers", count(seen.peers), "", String::new()),
+            figure("node.rate", count(self.rate().filter(|_| mine).or(Some(0))), "", rate.to_owned()),
             figure("mining.found", grouped(seen.found), "", last),
         ]
         .spacing(16)

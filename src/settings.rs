@@ -94,11 +94,6 @@ impl App {
             .on_toggle_maybe((!stopping).then_some(|on| if on { Message::Asking(true) } else { Message::Stop }));
         // This computer's only once the service reads from it: started beside it, or turned to it since.
         let own = self.service.as_ref().is_some_and(|service| service.reads_own(self.port()));
-        let state = match (stopping, runs) {
-            (true, _) => "settings.run.stopping",
-            (_, true) => "settings.run.on",
-            _ => "settings.run.off",
-        };
         let reads = if runs && own {
             "settings.reads.own"
         } else if self.folder.join("store").with_extension("relays").exists() {
@@ -109,19 +104,17 @@ impl App {
         let computer = column![
             cap("settings.computer"),
             row![text(word("settings.run")).color(style::HEAD).width(Length::Fill), switch].align_y(Alignment::Center),
-            note(word(state)),
-            rule(),
-            text(word("settings.reads")).color(style::HEAD),
-            note(word(reads)),
         ]
+        .push(stopping.then(|| note(word("settings.run.stopping"))))
+        .push(rule())
+        .push(text(word("settings.reads")).color(style::HEAD))
+        .push(note(word(reads)))
         .spacing(14);
         let test = container(text(word("settings.network.test")).size(12)).style(style::pill).padding([2, 10]);
         let network = column![
             row![text(word("settings.network")).color(style::HEAD).width(Length::Fill), test]
                 .align_y(Alignment::Center),
-            note(word("settings.network.note")),
-        ]
-        .spacing(14);
+        ];
         let megabytes = self.size.map(|size| format!(" \u{b7} {} MB", size.div_ceil(1_000_000)));
         let held = format!("{}{}", word("settings.data"), megabytes.unwrap_or_default()).to_uppercase();
         let open = button(
