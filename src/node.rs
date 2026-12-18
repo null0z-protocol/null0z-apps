@@ -9,8 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 /// What a miner of this computer earns a block before the first halving: the subsidy, 25 NLZ, less the treasury's
-/// 6.9% (`money::reward`).
-pub const REWARD: u64 = 2_327_500_000;
+/// 6.9% and the relays' 6.9% (`money::reward`).
+pub const REWARD: u64 = 2_155_000_000;
 
 /// The port this computer's node listens on: the one `start` last used (its file `port`), else the public test
 /// network's, 18445, as `start-public` uses.

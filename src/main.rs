@@ -334,6 +334,8 @@ struct App {
     balances: Option<(String, String)>,
     /// What of the public one can be spent now, in units (`wallet::Balances::public_ready`).
     public_ready: u64,
+    /// The same of the private one (`wallet::Balances::private_ready`).
+    private_ready: u64,
     /// The older notes that move before the next payment (protocol 15), and whether the wallet is moving them
     /// now, which it does when it is opened: no payment goes with a move.
     moves: (u64, bool),
@@ -470,6 +472,7 @@ impl App {
             failure: None,
             balances: None,
             public_ready: 0,
+            private_ready: 0,
             moves: (0, false),
             mining: None,
             older: None,
@@ -509,6 +512,8 @@ impl App {
         let mut app = Self::new();
         app.tray = tray;
         let asks = app.tray_asks();
+        // The node mines while the wallet is still locked.
+        let resumed = app.resume();
         // A locked wallet has no service yet: one is started for the question of what its program can do.
         let folder = app.folder.clone();
         let calls = if app.screen == Screen::Locked {
@@ -516,7 +521,7 @@ impl App {
         } else {
             Task::none()
         };
-        (app, Task::batch([asks, calls]))
+        (app, Task::batch([asks, calls, resumed]))
     }
 
     /// A message with the next thing asked of the icon in the notification area.
@@ -1229,10 +1234,21 @@ impl App {
     }
 
     fn balance(&mut self, balances: wallet::Balances) {
-        let wallet::Balances { private, public, public_ready, moves, mining, older, later, pays_public, reading } =
-            balances;
+        let wallet::Balances {
+            private,
+            private_ready,
+            public,
+            public_ready,
+            moves,
+            mining,
+            older,
+            later,
+            pays_public,
+            reading,
+        } = balances;
         (self.balances, self.moves.0, self.mining, self.older) = (Some((private, public)), moves, mining, older);
-        (self.later, self.public_pay.1, self.public_ready) = (later, pays_public, public_ready);
+        (self.later, self.public_pay.1, self.public_ready, self.private_ready) =
+            (later, pays_public, public_ready, private_ready);
         self.fresh.0 |= !reading;
     }
 
@@ -1279,11 +1295,24 @@ impl App {
         let asked = Arc::clone(&service);
         let calls = Task::perform(off(move || wallet::calls(&asked)), Message::Calls);
         self.service = Some(service);
-        // A node that was running when the app last closed runs again.
+        let resumed = self.resume();
+        Task::batch([self.go(Screen::Home), resumed, idle(), listened, renewed, calls])
+    }
+
+    /// A node that was running when the app last closed runs again. Before the wallet is opened it can only if
+    /// nothing is to be asked of the wallet: the address it mines to is written already.
+    fn resume(&mut self) -> Task<Message> {
+        if self.runs() {
+            return Task::none();
+        }
         let run = std::fs::read_to_string(self.folder.join("run")).unwrap_or_default();
         self.node.1 = run.trim() != "node";
-        let resumed = if matches!(run.trim(), "node" | "miner") { self.ready() } else { Task::none() };
-        Task::batch([self.go(Screen::Home), resumed, idle(), listened, renewed, calls])
+        let written = self.folder.join("address").exists() && self.kept.public == self.folder.join("rewards").exists();
+        let asks = self.node.1 && !written;
+        if !matches!(run.trim(), "node" | "miner") || (self.service.is_none() && asks) {
+            return Task::none();
+        }
+        self.ready()
     }
 
     /// What an event of the service does: the screen read again once the chain is, Locked once the service locked
@@ -1615,7 +1644,17 @@ impl App {
                 .on_press(Message::From(public))
         };
         let ways = row![way(false, "balance.private"), way(true, "balance.public")];
-        column![cap("send.from"), container(ways).style(style::track).padding(3)].spacing(8).into()
+        // Private stays the choice made for the person: while its notes are all in a payment not yet mined, it says
+        // so before an amount is typed, the public one a tap away.
+        let private = self.balances.as_ref().and_then(|(private, _)| wallet::units(private)).unwrap_or(0);
+        let tied = !self.public_pay.0
+            && self.private_ready <= wallet::FEE
+            && private > self.private_ready
+            && self.refused().is_none();
+        column![cap("send.from"), container(ways).style(style::track).padding(3)]
+            .push(tied.then(|| note(word("send.error.waiting"))))
+            .spacing(8)
+            .into()
     }
 
     /// Proves and sends the payment in the fields, or again the one refused; with `direct`, to the node itself, the
@@ -3002,6 +3041,7 @@ mod tests {
                 .then(|| Refusal { code: "funds".to_owned(), message: "too little".to_owned() }),
             balances: Some(("442.225".to_owned(), "150".to_owned())),
             public_ready: 15_000_000_000,
+            private_ready: 44_222_500_000,
             moves: (u64::from(screen == Screen::Send) * 3, false),
             mining: (screen == Screen::Home).then(|| ("22.5".to_owned(), 806)),
             older: None,
@@ -3164,6 +3204,34 @@ mod tests {
         assert!(app.node.0.is_none() && app.stopping == Some(After::Off));
         let _ = app.update(Message::Ended);
         assert!(!app.runs());
+    }
+
+    /// Send opens on the private balance even while every private note is in a payment not yet mined.
+    #[test]
+    fn send_opens_on_the_private_balance() {
+        let mut app = on(Screen::Home);
+        app.private_ready = 0;
+        let _ = app.go(Screen::Send);
+        assert!(!app.public_pay.0);
+    }
+
+    /// A locked wallet's node mines again at start when its address is written, and waits for the wallet when not.
+    #[test]
+    fn a_miner_resumes_before_the_wallet_is_opened() {
+        let folder = std::env::temp_dir().join(format!("null0z-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let mut app = on(Screen::Locked);
+        (app.folder, app.service, app.kept.public) = (folder.clone(), None, false);
+        std::fs::write(folder.join("run"), "off").expect("written");
+        assert_eq!(app.resume().units(), 0);
+        std::fs::write(folder.join("run"), "miner").expect("written");
+        assert_eq!(app.resume().units(), 0);
+        std::fs::write(folder.join("address"), "s").expect("written");
+        assert!(app.resume().units() > 0 && app.node.1);
+        std::fs::write(folder.join("run"), "node").expect("written");
+        std::fs::remove_file(folder.join("address")).expect("removed");
+        assert!(app.resume().units() > 0 && !app.node.1);
+        std::fs::remove_dir_all(folder).expect("removed");
     }
 
     /// Quit during a Stop leaves once both have ended, not with the first, and keeps nothing typed meanwhile.
@@ -3379,6 +3447,7 @@ mod tests {
         let mut app = on(Screen::Home);
         let balances = |reading| wallet::Balances {
             private: "1".to_owned(),
+            private_ready: 100_000_000,
             public: "0".to_owned(),
             public_ready: 0,
             moves: 0,

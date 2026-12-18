@@ -463,6 +463,8 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Balances {
     /// The private balance in NLZ.
     pub private: String,
+    /// What of the private one can be spent now, in units: less while its notes are in a payment not yet mined.
+    pub private_ready: u64,
     /// The public balance in NLZ.
     pub public: String,
     /// What of it can be spent now, in units: less while coins of it are in a payment not yet mined.
@@ -498,6 +500,8 @@ pub fn balances(service: &Service) -> Result<Balances, Refusal> {
     let later = ok.get("ready_in").number().filter(|_| still > 0).map(|seconds| (coins(ready), coins(still), seconds));
     Ok(Balances {
         private: coins(private),
+        // An older wallet names no such part.
+        private_ready: ok.get("private_ready").number().unwrap_or(private),
         public: coins(units("public")),
         // An older wallet names no such part.
         public_ready: ok.get("public_ready").number().unwrap_or_else(|| units("public")),
