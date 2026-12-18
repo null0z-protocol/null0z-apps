@@ -23,6 +23,11 @@ iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia",
 # default features, so no GTK backend; it brings muda (its menu), keyboard-types and crossbeam-channel.
 tray-icon = { version = "=0.28.0", default-features = false }
 
+[features]
+# A build for the public test network: "Open without the passphrase on this computer", which keeps the passphrase in
+# the wallet's folder. A main network's build has neither the setting nor the file.
+public-test-network = []
+
 [dev-dependencies]
 # Screens drawn headless in tests, to images, with no window opened.
 iced_test = "=0.14.0"

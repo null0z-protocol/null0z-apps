@@ -84,31 +84,18 @@ pub fn rule<'a>() -> Element<'a, Message> {
 }
 
 impl App {
-    /// Settings: whether this computer runs a node and where the wallet reads the chain; the network, the folder
-    /// and how long the wallet stays open.
+    /// Settings: whether this computer runs a node; the network, the folder and how long the wallet stays open.
     pub fn settings(&self) -> Element<'_, Message> {
         let (runs, stopping) = (self.runs(), self.stopping.is_some());
         let switch = toggler(runs && !stopping)
             .size(22)
             .style(style::switch)
             .on_toggle_maybe((!stopping).then_some(|on| if on { Message::Asking(true) } else { Message::Stop }));
-        // This computer's only once the service reads from it: started beside it, or turned to it since.
-        let own = self.service.as_ref().is_some_and(|service| service.reads_own(self.port()));
-        let reads = if runs && own {
-            "settings.reads.own"
-        } else if self.folder.join("store").with_extension("relays").exists() {
-            "settings.reads.other"
-        } else {
-            "settings.reads.direct"
-        };
         let computer = column![
             cap("settings.computer"),
             row![text(word("settings.run")).color(style::HEAD).width(Length::Fill), switch].align_y(Alignment::Center),
         ]
         .push(stopping.then(|| note(word("settings.run.stopping"))))
-        .push(rule())
-        .push(text(word("settings.reads")).color(style::HEAD))
-        .push(note(word(reads)))
         .spacing(14);
         let test = container(text(word("settings.network.test")).size(12)).style(style::pill).padding([2, 10]);
         let network = column![
@@ -157,6 +144,14 @@ impl App {
             .push(text(word("settings.lock")).color(style::HEAD))
             .push(lock)
             .spacing(14);
+        // Shown while on, to turn it off; Locked's switch turns it on with a passphrase that opens the wallet.
+        #[cfg(feature = "public-test-network")]
+        let wallet = wallet.push(crate::remember::on(&self.folder).then(|| {
+            row![text(word("locked.remember")).color(style::HEAD).width(Length::Fill)]
+                .push(toggler(true).size(22).style(style::switch).on_toggle(Message::Remember))
+                .spacing(12)
+                .align_y(Alignment::Center)
+        }));
         let card = |inside| container(inside).style(style::card).padding(24).width(Length::Fill);
         row![
             column![card(computer)].width(Length::Fill),

@@ -13,7 +13,7 @@ const TOPICS: [Topic; 11] = [
     ("nav.home",         Some(Screen::Home),     &[("help.home.q2", "help.home.a2"), ("help.home.q3", "help.home.a3")]),
     ("nav.send",         Some(Screen::Send),     &[("help.send.q1", "help.send.a1"), ("help.send.q2", "help.send.a2"), ("help.send.q3", "help.send.a3"), ("help.send.q4", "help.send.a4"), ("help.send.q5", "help.send.a5")]),
     ("nav.receive",      Some(Screen::Receive),  &[("help.receive.q1", "help.receive.a1"), ("help.receive.q2", "help.receive.a2")]),
-    ("help.topic.move",  Some(Screen::Move),     &[("help.move.q1", "help.move.a1"), ("help.move.q2", "help.move.a2"), ("help.move.q3", "help.move.a3"), ("help.move.q4", "help.move.a4")]),
+    ("help.topic.move",  Some(Screen::Move),     &[("help.move.q1", "help.move.a1"), ("help.move.q2", "help.move.a2"), ("help.move.q3", "help.move.a3"), ("help.move.q4", "help.move.a4"), ("help.move.q5", "help.move.a5")]),
     ("nav.activity",     Some(Screen::Activity), &[("help.activity.q1", "help.activity.a1"), ("help.activity.q2", "help.activity.a2")]),
     ("nav.run",          Some(Screen::Node),     &[("help.run.q1", "help.run.a1"), ("help.run.q2", "help.run.a2"), ("help.run.q3", "help.run.a3")]),
     ("nav.mining",       None,                   &[("help.mining.q1", "help.mining.a1"), ("help.mining.q2", "help.mining.a2"), ("help.mining.q3", "help.mining.a3"), ("help.mining.q4", "help.mining.a4"), ("help.mining.q5", "help.mining.a5")]),

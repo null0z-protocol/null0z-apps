@@ -2,6 +2,7 @@
 //! files (`run`, `port`, `relay`, `listed`, `threads`, `fast`, `rewards`), its log written to `node.log`, begun afresh
 //! at each start; and what that log says of it.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::net::TcpListener;
 use std::path::Path;
@@ -63,6 +64,48 @@ pub fn start(folder: &Path, mine: bool) -> Result<(Child, u16), String> {
     let child = node.spawn().map_err(|e| e.to_string())?;
     fs::write(file("run"), if mine { "miner" } else { "node" }).map_err(|e| e.to_string())?;
     Ok((child, port))
+}
+
+/// The name of this folder's node, which a relay is registered by, as `node --name` prints it.
+pub fn name(folder: &Path) -> Option<String> {
+    asked(&[OsStr::new("--name"), folder.join("chain").as_os_str()]).ok()
+}
+
+/// The relay's word that `owner`, a public address of this wallet's, may hold its bond, as `node --word` prints it:
+/// made just before the bond is posted, since it lasts six days.
+pub fn word(folder: &Path, owner: &str) -> Result<String, String> {
+    asked(&[OsStr::new("--word"), folder.join("chain").as_os_str(), OsStr::new(owner)])
+}
+
+/// What the node program prints given `args`, with no window; what it says is wrong if it fails.
+fn asked(args: &[&OsStr]) -> Result<String, String> {
+    let mut asked = Command::new(crate::wallet::beside("node")?);
+    asked.args(args).stdin(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut asked, 0x0800_0000);
+    let said = asked.output().map_err(|e| e.to_string())?;
+    if !said.status.success() {
+        return Err(String::from_utf8_lossy(&said.stderr).trim().to_owned());
+    }
+    String::from_utf8(said.stdout).map(|said| said.trim().to_owned()).map_err(|e| e.to_string())
+}
+
+/// Makes this computer's node a relay at `place` from its next start (`None`: no longer one).
+pub fn relay(folder: &Path, place: Option<&str>) -> Result<(), String> {
+    let file = folder.join("relay");
+    match place {
+        Some(place) => fs::write(file, place),
+        None => {
+            fs::remove_file(file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+        }
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// The place this computer's node is a relay at, if it is one.
+pub fn relays(folder: &Path) -> Option<String> {
+    let relay = fs::read_to_string(folder.join("relay")).ok()?;
+    relay.split_whitespace().next().map(str::to_owned)
 }
 
 /// Records that Run a node is off.

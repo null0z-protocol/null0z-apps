@@ -9,6 +9,9 @@
 mod help;
 mod icon;
 mod node;
+mod relay;
+#[cfg(feature = "public-test-network")]
+mod remember;
 mod running;
 mod settings;
 mod style;
@@ -43,7 +46,7 @@ fn main() -> iced::Result {
         .window(iced::window::Settings {
             size: iced::Size::new(1040.0, 720.0),
             // The first-run pages keep their buttons at the foot without scrolling down to here.
-            min_size: Some(iced::Size::new(1040.0, 640.0)),
+            min_size: Some(iced::Size::new(1040.0, 664.0)),
             icon: iced::window::icon::from_rgba(MARK.to_vec(), 64, 64).ok(),
             // Closing hides the window in the notification area where there is one (`App::close`).
             exit_on_close_request: false,
@@ -106,6 +109,8 @@ enum Screen {
     Node,
     /// The miner: its rate, what it found, and its settings.
     Mining,
+    /// This computer as a relay.
+    Relay,
     /// The app's settings.
     Settings,
     /// Questions and answers, a topic a screen.
@@ -202,6 +207,9 @@ enum Message {
     Done(Result<(), String>),
     /// The wallet's service, open: the words sealed on the first run, or the passphrase taken.
     Opened(Result<Arc<Service>, String>),
+    /// "Open without the passphrase on this computer" turned on (on Locked, for the next Open) or off.
+    #[cfg(feature = "public-test-network")]
+    Remember(bool),
     /// Another screen, from the side list.
     Go(Screen),
     /// The balances in NLZ, private and public, and the older notes that move at the next payment.
@@ -266,6 +274,26 @@ enum Message {
     Topic(usize),
     /// Show the passphrase as typed, or hide it again.
     Reveal,
+    /// The dialog that turns the relay on (`true`) or off, opened, or closed.
+    RelayAsk(Option<relay::Ask>),
+    /// The box that says this computer's address is shown to everyone, ticked or not.
+    RelayAgreed(bool),
+    /// Whether the parts of what the relay holds show.
+    RelayDetails(bool),
+    /// This computer's node's name, what the chain has of its relay, and the wallet's bonds.
+    Relayed(Option<String>, Option<wallet::Relayed>, Vec<wallet::Bond>),
+    /// Check again whether others reach this computer.
+    RelayReach,
+    /// Whether others reach this computer, and at which place; the wallet's error code if no node could say.
+    Reached(Result<(String, bool), String>),
+    /// Yes in a relay's dialog.
+    RelayGo,
+    /// An address of this wallet's free to own a relay's bond.
+    Owner(String),
+    /// Why a relay's dialog could not go on.
+    RelayFailed(String),
+    /// A bond posted or ended, as asked; or why not.
+    RelayDone(relay::Ask, Result<(), String>),
     /// The calls the wallet program answers.
     Calls(Vec<String>),
     /// The passphrase forgotten: on to the 24 words, which seal under a new one.
@@ -402,6 +430,10 @@ struct App {
     chain: Chain,
     /// The first-run screen, or Locked, whose wallet program is at work: its button waits for it.
     busy: Option<Screen>,
+    /// On Locked: whether the passphrase typed is kept once it opens the wallet; and whether the one Open is
+    /// trying is the kept one.
+    #[cfg(feature = "public-test-network")]
+    remember: (bool, bool),
     /// The icon in the notification area, where closing the window leaves the app, and a second start's call.
     tray: Option<tray::Tray>,
     /// Whether the dialog that asks what the node should do is open.
@@ -434,6 +466,8 @@ struct App {
     request: Option<(String, Option<qr_code::Data>)>,
     /// The folder's size in bytes, once counted.
     size: Option<u64>,
+    /// This computer as a relay.
+    relay: relay::Relay,
 }
 
 impl App {
@@ -461,6 +495,7 @@ impl App {
             told: std::time::Instant::now(),
             turned: None,
             size: None,
+            relay: relay::Relay::default(),
             folder,
             screen: if first { Screen::Setup } else { Screen::Locked },
             new: true,
@@ -503,6 +538,8 @@ impl App {
             touched: std::time::Instant::now(),
             chain: Chain::Reading(None, None),
             busy: None,
+            #[cfg(feature = "public-test-network")]
+            remember: (false, false),
             tray: None,
         }
     }
@@ -514,6 +551,7 @@ impl App {
         let asks = app.tray_asks();
         // The node mines while the wallet is still locked.
         let resumed = app.resume();
+        let kept = app.open_kept();
         // A locked wallet has no service yet: one is started for the question of what its program can do.
         let folder = app.folder.clone();
         let calls = if app.screen == Screen::Locked {
@@ -521,7 +559,56 @@ impl App {
         } else {
             Task::none()
         };
-        (app, Task::batch([asks, calls, resumed]))
+        (app, Task::batch([asks, calls, resumed, kept]))
+    }
+
+    /// What the passphrase this computer keeps makes of an answer or a switch, in a build for the public test
+    /// network; `None` for a message it leaves to `step`.
+    #[cfg(feature = "public-test-network")]
+    fn remembered(&mut self, message: &Message) -> Option<Task<Message>> {
+        match message {
+            Message::Opened(Ok(service)) if self.remember != (false, false) && self.stopping != Some(After::Quit) => {
+                // Kept only once it has opened the wallet; a file that cannot be written leaves the setting off.
+                if std::mem::take(&mut self.remember).0 && remember::keep(&self.folder, &self.fields[0]).is_err() {
+                    let _ = remember::forget(&self.folder);
+                }
+                Some(self.opened_with(Arc::clone(service)))
+            }
+            // The kept passphrase no longer opens the wallet, changed elsewhere: forgotten, and asked for as ever. Any
+            // other failure, a wallet program that did not start or a node that did not answer, keeps it and is said.
+            Message::Opened(Err(error)) if self.remember.1 => {
+                self.remember.1 = false;
+                if error != word("locked.wrong") {
+                    return None;
+                }
+                let _ = remember::forget(&self.folder);
+                self.clear();
+                Some(Task::none())
+            }
+            Message::Remember(on) if self.screen == Screen::Locked => {
+                self.remember.0 = *on;
+                Some(Task::none())
+            }
+            Message::Remember(_) => {
+                self.error = remember::forget(&self.folder).err().map(|e| e.to_string());
+                Some(Task::none())
+            }
+            _ => None,
+        }
+    }
+
+    /// The wallet opened at start with the passphrase this computer keeps, in a build for the public test network;
+    /// nothing in any other build.
+    #[cfg_attr(not(feature = "public-test-network"), allow(clippy::unused_self))]
+    fn open_kept(&mut self) -> Task<Message> {
+        #[cfg(feature = "public-test-network")]
+        if self.screen == Screen::Locked
+            && let Some(kept) = remember::read(&self.folder)
+        {
+            (self.fields[0], self.remember) = (kept, (false, true));
+            return self.next();
+        }
+        Task::none()
     }
 
     /// A message with the next thing asked of the icon in the notification area.
@@ -619,6 +706,9 @@ impl App {
                 | Message::Addresses(_)
                 | Message::Own(_)
                 | Message::Listed(..)
+                | Message::Relayed(..)
+                | Message::Reached(_)
+                | Message::Owner(_)
                 | Message::Refused(_)
                 | Message::Event(..)
                 | Message::Ready(_)
@@ -665,6 +755,11 @@ impl App {
                 | Message::Addresses(_)
                 | Message::Own(_)
                 | Message::Listed(..)
+                | Message::Relayed(..)
+                | Message::Reached(_)
+                | Message::Owner(_)
+                | Message::RelayFailed(_)
+                | Message::RelayDone(..)
                 | Message::Requested(..)
                 | Message::Priced(..)
                 | Message::MovedNow(_)
@@ -684,8 +779,10 @@ impl App {
         if matches!(message, Message::Made(_) | Message::Done(_) | Message::Opened(_) | Message::Changed(_)) {
             self.busy = None;
         }
-        if late {
-            return Task::none();
+        match &message {
+            Message::RelayDone(ask, done) => return self.relay_done(ask, done.clone(), late),
+            _ if late => return Task::none(),
+            _ => {}
         }
         if let Some(task) = self.chosen(&message) {
             return task;
@@ -808,6 +905,13 @@ impl App {
     /// A choice made on Run a node, Mining, Settings or Help, or a passphrase shown, and what follows from it;
     /// `None` for any other message.
     fn chosen(&mut self, message: &Message) -> Option<Task<Message>> {
+        if let Some(task) = self.relay_step(message) {
+            return Some(task);
+        }
+        #[cfg(feature = "public-test-network")]
+        if let Some(task) = self.remembered(message) {
+            return Some(task);
+        }
         match *message {
             Message::Mine(mine) => self.node.1 = mine,
             Message::Start => {
@@ -979,6 +1083,7 @@ impl App {
     fn lock(&mut self) -> Task<Message> {
         (self.before, self.asking, self.revealed) = (None, false, false);
         (self.forgot, self.changing, self.request) = (false, (false, false), None);
+        (self.relay.seen, self.relay.asking, self.relay.agreed) = (None, None, false);
         (self.balances, self.failure, self.mining, self.chain) = (None, None, None, Chain::Reading(None, None));
         (self.later, self.addresses, self.own, self.just) = (None, None, None, None);
         (self.payment, self.paid, self.priced) = ((Payment::default(), 0), None, None);
@@ -1198,7 +1303,18 @@ impl App {
         } else {
             self.busy = Some(self.screen);
             let (passphrase, new) = (self.fields[0].clone(), self.fields[1].clone());
-            return Task::perform(off(move || wallet::change(&service, &passphrase, &new)), |changed| {
+            #[cfg(feature = "public-test-network")]
+            let folder = self.folder.clone();
+            let change = move || {
+                let changed = wallet::change(&service, &passphrase, &new);
+                // A passphrase this computer keeps is the new one, or none: never the old one.
+                #[cfg(feature = "public-test-network")]
+                if changed.is_ok() && remember::on(&folder) && remember::keep(&folder, &new).is_err() {
+                    let _ = remember::forget(&folder);
+                }
+                changed
+            };
+            return Task::perform(off(change), |changed| {
                 Message::Changed(changed.map_err(|refusal| match refusal.code.as_str() {
                     "passphrase" => word("locked.wrong").to_owned(),
                     _ => refusal.message,
@@ -1428,6 +1544,7 @@ impl App {
             Screen::Send => balance(),
             Screen::Receive => newest(),
             Screen::Move => Task::batch([balance(), first()]),
+            Screen::Relay => Task::batch([balance(), self.relay_read(), self.reach()]),
             _ => Task::none(),
         }
     }
@@ -1454,13 +1571,14 @@ impl App {
 
     /// Why the form makes no payment: the wallet, still busy, has not said where a move pays, a field is empty, or
     /// what is marked is wrong.
-    fn missing(&self) -> &'static str {
+    fn missing(&self) -> Option<&'static str> {
         if self.screen == Screen::Move && !self.shielding && self.own.is_none() {
-            "send.review.busy"
+            Some("send.review.busy")
         } else if self.fields[1].0.is_empty() || self.screen == Screen::Send && self.fields[0].0.trim().is_empty() {
-            "send.review.fill"
+            // Nothing typed yet: the empty fields say it.
+            None
         } else {
-            "send.review.fix"
+            Some("send.review.fix")
         }
     }
 
@@ -1725,6 +1843,7 @@ impl App {
             | Screen::Activity
             | Screen::Node
             | Screen::Mining
+            | Screen::Relay
             | Screen::Settings
             | Screen::Sending
             | Screen::Sent
@@ -1748,18 +1867,31 @@ impl App {
             text(word("locked.lead")).color(style::MUTED),
         ]
         .push(container(self.secret("first.pass.one", 0, None)).padding(padding::top(12)))
-        .push(self.error.clone().map(|error| text(error).color(style::WARN)))
-        .push(open)
-        .push(self.can("restore").then(|| {
-            button(text(word("locked.forgot")).size(13).color(style::MUTED))
-                .style(button::text)
-                .on_press(Message::Forgot)
-        }))
-        .spacing(16)
-        .align_x(Alignment::Center)
-        .max_width(408);
+        .push(self.error.clone().map(|error| text(error).color(style::WARN)));
+        #[cfg(feature = "public-test-network")]
+        let page = page.push(self.remembers());
+        let page = page
+            .push(open)
+            .push(self.can("restore").then(|| {
+                button(text(word("locked.forgot")).size(13).color(style::MUTED))
+                    .style(button::text)
+                    .on_press(Message::Forgot)
+            }))
+            .spacing(16)
+            .align_x(Alignment::Center)
+            .max_width(408);
         let page = column![self.top(), container(page).center_x(Length::Fill).padding(padding::top(72))];
         container(page.padding([24, 32])).width(Length::Fill).height(Length::Fill).into()
+    }
+
+    /// Locked's switch that keeps the passphrase for the next start, in a build for the public test network.
+    #[cfg(feature = "public-test-network")]
+    fn remembers(&self) -> Element<'_, Message> {
+        let switch = iced::widget::toggler(self.remember.0).size(20).style(style::switch);
+        row![text(word("locked.remember")).size(14).color(style::MUTED).width(Length::Fill)]
+            .push(switch.on_toggle(Message::Remember))
+            .align_y(Alignment::Center)
+            .into()
     }
 
     /// The top of a screen before the wallet is open: the coin's mark, then Help and Quit.
@@ -2018,6 +2150,7 @@ impl App {
         .push(self.runs().then(|| entry(Screen::Mining, "nav.mining", "pick")))
         .push(self.runs().then(|| entry(Screen::Node, "nav.node", "node")))
         .push((!self.runs()).then(|| entry(Screen::Node, "nav.run", "power")))
+        .push(self.relays().then(|| entry(Screen::Relay, "nav.relay", "relay")))
         .push(space().height(Length::Fill))
         .push(container(space()).width(Length::Fill).height(1).style(style::fill(style::LINE)))
         .push(state)
@@ -2034,6 +2167,7 @@ impl App {
             Screen::Node if self.runs() => "nav.node",
             Screen::Node => "nav.run",
             Screen::Mining => "nav.mining",
+            Screen::Relay => "nav.relay",
             Screen::Settings => "nav.settings",
             Screen::Help => "nav.help",
             _ => "nav.home",
@@ -2055,6 +2189,7 @@ impl App {
             Screen::Node if self.runs() => self.node_on(),
             Screen::Node => self.run_off(),
             Screen::Mining => self.mining(),
+            Screen::Relay => self.relay(),
             Screen::Settings => self.settings(),
             Screen::Help => self.help(true),
             Screen::Sending | Screen::Sent | Screen::Failed => self.sending(),
@@ -2063,13 +2198,22 @@ impl App {
         let failed = self.screen == Screen::Failed;
         let error =
             self.error.clone().filter(|_| !failed && !self.changing.0).map(|error| text(error).color(style::WARN));
-        let screen = column![head, column![screen].push(error).spacing(24)].max_width(1080);
+        // The title, and Activity's filter, stay put while the page under them scrolls.
+        let pinned = (self.screen == Screen::Activity).then(|| self.shown_tabs());
+        let top = column![head].push(pinned).padding(padding::left(40).right(40).bottom(16)).max_width(1080);
+        let screen = column![screen].push(error).spacing(24).max_width(1080);
+        let page = column![top, scrollable(screen.padding(padding::left(40).right(40).bottom(40)))];
         let whole = row![
             container(side).style(style::side).width(232).height(Length::Fill),
-            container(scrollable(screen.padding(padding::left(40).right(40).bottom(40)))).width(Length::Fill),
+            container(page).width(Length::Fill),
         ];
-        if self.asking || self.changing.0 {
-            let dialog = if self.asking { self.asking() } else { self.changing() };
+        let relay = self.relay.asking.as_ref().filter(|_| self.screen == Screen::Relay);
+        if self.asking || self.changing.0 || relay.is_some() {
+            let dialog = match relay {
+                Some(on) => self.relay_asking(on),
+                None if self.asking => self.asking(),
+                None => self.changing(),
+            };
             let veil = container(center(dialog)).style(style::veil).padding(16);
             return stack![whole, opaque(veil)].into();
         }
@@ -2193,7 +2337,7 @@ impl App {
                 .on_press_maybe(self.sendable(payment.is_some()).then_some(Message::Next)),
         )
         .push(refused.map(|refused| text(refused.to_owned()).size(13).color(style::WARN)))
-        .push(payment.is_none().then(|| note(word(self.missing()))))
+        .push(payment.is_none().then(|| self.missing().map(|missing| note(word(missing)))).flatten())
         .spacing(14);
         column![
             row![
@@ -2427,9 +2571,13 @@ impl App {
             container(to_half).padding(24),
         ];
         let form = column![
-            container(row![way(true, "move.shield"), way(false, "move.unshield")]).style(style::track).padding(3),
+            row![
+                container(row![way(true, "move.shield"), way(false, "move.unshield")]).style(style::track).padding(3),
+                asked("move.linked"),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
             container(pair).style(style::card),
-            row![icon("eye", 16.0, style::DIM), note(word("move.linked"))].spacing(10),
         ]
         .spacing(20);
         let payment = self.payment();
@@ -2456,7 +2604,7 @@ impl App {
                 .on_press_maybe(self.sendable(payment.is_some()).then_some(Message::Next)),
         )
         .push(refused.map(|refused| text(refused.to_owned()).size(13).color(style::WARN)))
-        .push(payment.is_none().then(|| note(word(self.missing()))))
+        .push(payment.is_none().then(|| self.missing().map(|missing| note(word(missing)))).flatten())
         .push(self.move_now_button())
         .spacing(14);
         column![
@@ -2474,16 +2622,6 @@ impl App {
     fn listed(&self) -> Element<'_, Message> {
         let (_, shown, picked) = &self.activity;
         let entries: Vec<&wallet::Entry> = self.lines().collect();
-        let tab = |which: Shown, name: &'static str| {
-            button(text(word(name))).style(style::seg(*shown == which)).padding([7, 18]).on_press(Message::Show(which))
-        };
-        let tabs = row![
-            tab(Shown::All, "activity.all"),
-            tab(Shown::In, "activity.in"),
-            tab(Shown::Out, "activity.out"),
-            tab(Shown::Waiting, "activity.state.waiting"),
-        ];
-        let tabs = container(tabs).style(style::track).padding(3);
         let signed = |entry: &wallet::Entry| {
             format!("{}{}", if entry.came { "+" } else { "\u{2212}" }, wallet::coins(entry.amount))
         };
@@ -2528,7 +2666,7 @@ impl App {
                     .on_press(Message::Pick(at))
                     .into()
             });
-        let list = column![tabs].push((!self.fresh.1).then(|| note(word("activity.reading"))));
+        let list = column![].push((!self.fresh.1).then(|| note(word("activity.reading"))));
         let list = list
             .push(
                 column![
@@ -2571,6 +2709,21 @@ impl App {
         ]
         .spacing(24)
         .into()
+    }
+
+    /// Activity's filter: all, in, out, or waiting.
+    fn shown_tabs(&self) -> Element<'_, Message> {
+        let shown = self.activity.1;
+        let tab = |which: Shown, name: &'static str| {
+            button(text(word(name))).style(style::seg(shown == which)).padding([7, 18]).on_press(Message::Show(which))
+        };
+        let tabs = row![
+            tab(Shown::All, "activity.all"),
+            tab(Shown::In, "activity.in"),
+            tab(Shown::Out, "activity.out"),
+            tab(Shown::Waiting, "activity.state.waiting"),
+        ];
+        row![container(tabs).style(style::track).padding(3)].into()
     }
 
     /// What `key` says of a wallet still reading, and how far it has read.
@@ -3000,6 +3153,13 @@ fn known(word: &str) -> bool {
     BIP39.lines().any(|listed| listed == word)
 }
 
+/// A ? that shows the entry `key` while the pointer is on it: what a screen need not say to everyone.
+fn asked<'a>(key: &'static str) -> Element<'a, Message> {
+    let told =
+        container(text(word(key)).size(13).color(style::INK)).style(style::dialog).padding([10, 14]).max_width(320);
+    iced::widget::tooltip(icon("help", 16.0, style::DIM), told, iced::widget::tooltip::Position::Bottom).into()
+}
+
 /// A quiet sentence under a screen's fields.
 fn note<'a>(said: &str) -> Element<'a, Message> {
     text(said.to_owned()).size(13).color(style::MUTED).into()
@@ -3079,6 +3239,8 @@ mod tests {
             touched: std::time::Instant::now(),
             chain: if screen == Screen::Failed { Chain::Unreachable } else { Chain::Read(784) },
             busy: None,
+            #[cfg(feature = "public-test-network")]
+            remember: (false, false),
             tray: None,
             asking: false,
             kept: settings::Kept { threads: 4, fast: false, public: false, idle: 10 },
@@ -3095,6 +3257,7 @@ mod tests {
             told: std::time::Instant::now(),
             turned: None,
             size: Some(38_000_000),
+            relay: relay::Relay::default(),
             just: None,
             arriving: Vec::new(),
             at: 0,
@@ -3213,6 +3376,62 @@ mod tests {
         app.private_ready = 0;
         let _ = app.go(Screen::Send);
         assert!(!app.public_pay.0);
+    }
+
+    /// A bond refused leaves its dialog open with why; another relay's bond ended closes it and leaves this
+    /// computer's node as it was.
+    #[test]
+    fn a_relay_dialog_says_why_and_ends_another_relays_bond_alone() {
+        let mut app = on(Screen::Relay);
+        (app.relay, app.folder) = (relay::tests::drawn("relay-turning-on"), relay::tests::folder("relay-turning-on"));
+        app.relay.busy = true;
+        let _ = app.update(Message::RelayDone(relay::Ask::On, Err(word("locked.wrong").to_owned())));
+        assert!(!app.relay.busy && app.relay.asking == Some(relay::Ask::On));
+        assert_eq!(app.error.as_deref(), Some(word("locked.wrong")));
+        let other = relay::Ask::Off("1f05".to_owned());
+        app.relay.asking = Some(other.clone());
+        let _ = app.update(Message::RelayDone(other, Ok(())));
+        assert!(app.relay.asking.is_none() && app.error.is_none() && app.stopping.is_none());
+        assert!(node::relays(&app.folder).is_none());
+        std::fs::remove_dir_all(&app.folder).expect("removed");
+    }
+
+    /// A folder holding a kept passphrase, as a test network's build writes it.
+    fn kept(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("null0z-kept-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        std::fs::write(folder.join("passphrase"), "correct horse").expect("written");
+        folder
+    }
+
+    /// A main network's build never reads a passphrase file, whatever lies in its folder.
+    #[test]
+    #[cfg(not(feature = "public-test-network"))]
+    fn a_main_network_build_never_opens_with_a_kept_passphrase() {
+        let mut app = on(Screen::Locked);
+        app.folder = kept("main");
+        assert_eq!(app.open_kept().units(), 0);
+        assert!(app.fields[0].0.is_empty() && app.busy.is_none());
+        std::fs::remove_dir_all(&app.folder).expect("removed");
+    }
+
+    /// A test network's build opens with the kept passphrase at start; one that no longer opens the wallet is
+    /// forgotten and Locked asks as ever, with nothing more said.
+    #[test]
+    #[cfg(feature = "public-test-network")]
+    fn a_kept_passphrase_opens_the_wallet_and_a_stale_one_is_forgotten() {
+        let mut app = on(Screen::Locked);
+        (app.folder, app.error) = (kept("test"), None);
+        assert!(app.open_kept().units() > 0);
+        assert!(app.fields[0].0 == "correct horse" && app.remember == (false, true) && app.busy.is_some());
+        // A wallet program that did not start keeps it, and says so.
+        let _ = app.update(Message::Opened(Err("the wallet program did not start".to_owned())));
+        assert!(remember::on(&app.folder) && app.error.as_deref() == Some("the wallet program did not start"));
+        assert!(app.open_kept().units() > 0);
+        let _ = app.update(Message::Opened(Err(word("locked.wrong").to_owned())));
+        assert!(!remember::on(&app.folder) && app.error.is_none() && app.fields[0].0.is_empty());
+        assert_eq!(app.open_kept().units(), 0);
+        std::fs::remove_dir_all(&app.folder).expect("removed");
     }
 
     /// A locked wallet's node mines again at start when its address is written, and waits for the wallet when not.
@@ -3704,7 +3923,13 @@ mod tests {
         if name == "failed-waits" {
             app.failure = Some(Refusal { code: "waits".to_owned(), message: String::new() });
         }
-        if matches!(name, "node" | "node-starting" | "mining" | "mining-off") {
+        if screen == Screen::Relay {
+            (app.relay, app.folder) = (relay::tests::drawn(name), relay::tests::folder(name));
+            app.balances = Some(("1442.225".to_owned(), "150".to_owned()));
+            app.calls.extend(relay::CALLS.map(str::to_owned));
+        }
+        let relayed = screen == Screen::Relay && name != "relay-unready";
+        if matches!(name, "node" | "node-starting" | "mining" | "mining-off") || relayed {
             // No node is started: a process that has ended stands for one, and the log is the test's, or still empty.
             app.node.0 = Some(ended());
             app.node.2 = if name == "node-starting" { node::Seen::default() } else { node::seen(&log_drawn()) };
@@ -3831,6 +4056,15 @@ mod tests {
             (Screen::Move, "move-renewing"),
             (Screen::Move, "move-waiting"),
             (Screen::Home, "home-renewing"),
+            (Screen::Relay, "relay"),
+            (Screen::Relay, "relay-unready"),
+            (Screen::Relay, "relay-turning-on"),
+            (Screen::Relay, "relay-on"),
+            (Screen::Relay, "relay-on-details"),
+            (Screen::Relay, "relay-unreached"),
+            (Screen::Relay, "relay-turning-off"),
+            (Screen::Relay, "relay-ending"),
+            (Screen::Relay, "relay-elsewhere"),
         ];
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("screens");
         let _ = std::fs::remove_dir_all(&folder);
@@ -3841,7 +4075,7 @@ mod tests {
             let snapshot = drawn.snapshot(&style::theme()).expect("a snapshot");
             assert!(snapshot.matches_image(folder.join(name)).expect("written"));
             // And in the smallest window the app allows.
-            let mut drawn = iced_test::Simulator::with_size(self::settings(), (1040.0, 640.0), app.view());
+            let mut drawn = iced_test::Simulator::with_size(self::settings(), (1040.0, 664.0), app.view());
             let snapshot = drawn.snapshot(&style::theme()).expect("a snapshot");
             assert!(snapshot.matches_image(folder.join(format!("{name}-small"))).expect("written"));
         }

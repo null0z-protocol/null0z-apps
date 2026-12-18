@@ -514,6 +514,101 @@ pub fn balances(service: &Service) -> Result<Balances, Refusal> {
     })
 }
 
+/// A relay as the chain has it (`relay-state`).
+#[derive(Clone, Debug, Default)]
+pub struct Relayed {
+    /// The bond a relay posts now.
+    pub in_force: u64,
+    /// What its bond holds, 0 with none.
+    pub bond: u64,
+    /// The block its term ends at; `None` while it has no bond.
+    pub until: Option<u64>,
+    /// Whether the bond comes back at its term's end rather than renew.
+    pub leaving: bool,
+    /// This period's checks of it: passed, and reported.
+    pub passed: u64,
+    /// The checks reported, passed or not.
+    pub judged: u64,
+    /// The block the period's pay comes at.
+    pub pay_at: Option<u64>,
+}
+
+/// The relay `name` as the chain read so far has it.
+pub fn relayed(service: &Service, name: &str) -> Result<Relayed, Refusal> {
+    let ok = service.ask("relay-state", &[("name", Value::Text(name))])?;
+    let units = |key| ok.get(key).number().unwrap_or(0);
+    let checks = |key| ok.get("checks").get(key).number().unwrap_or(0);
+    Ok(Relayed {
+        in_force: units("in_force"),
+        bond: units("bond"),
+        until: ok.get("until").number(),
+        leaving: matches!(ok.get("leaving"), Json::Bool(true)),
+        passed: checks("passed"),
+        judged: checks("judged"),
+        pay_at: ok.get("pay_at").number(),
+    })
+}
+
+/// A bond of this wallet's (`relay-mine`), found from its words alone: its relay's name, what it holds, the block
+/// its term ends at, and whether it then comes back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bond {
+    /// The relay's name, 64 hex digits.
+    pub name: String,
+    /// What it holds.
+    pub holds: u64,
+    /// The block its term ends at.
+    pub until: u64,
+    /// Whether it comes back then rather than renew.
+    pub leaving: bool,
+}
+
+/// This wallet's live bonds.
+pub fn bonds(service: &Service) -> Result<Vec<Bond>, Refusal> {
+    let ok = service.ask("relay-mine", &[])?;
+    let Json::List(list) = ok.get("bonds") else { return Ok(Vec::new()) };
+    Ok(list
+        .iter()
+        .filter_map(|bond| {
+            Some(Bond {
+                name: bond.get("name").text()?.to_owned(),
+                holds: bond.get("bond").number()?,
+                until: bond.get("until").number()?,
+                leaving: matches!(bond.get("leaving"), Json::Bool(true)),
+            })
+        })
+        .collect())
+}
+
+/// The place nodes on the internet see this computer at with `port`, and whether they reached it there; the code
+/// `nodes` while no node answers the question. Takes some seconds.
+pub fn reach(service: &Service, port: u16) -> Result<(String, bool), Refusal> {
+    let ok = service.ask("reach", &[("port", Value::Number(u64::from(port)))])?;
+    let place = ok.get("place").text().unwrap_or_default().to_owned();
+    Ok((place, matches!(ok.get("open"), Json::Bool(true))))
+}
+
+/// A public address of this wallet's free to hold a relay's bond, which the relay signs its word for.
+pub fn owner(service: &Service) -> Result<String, Refusal> {
+    let ok = service.ask("relay-owners", &[])?;
+    let Json::List(owners) = ok.get("owners") else { return Err(Refusal::ended()) };
+    let owner = owners.iter().find_map(Json::text);
+    owner.map(str::to_owned).ok_or_else(|| Refusal { code: "owners".to_owned(), message: String::new() })
+}
+
+/// Posts `amount` of the private balance as the bond of the relay whose `word` it is, owned by this wallet.
+pub fn bond(service: &Service, passphrase: &Secret, word: &str, amount: u64) -> Result<(), Refusal> {
+    let fields =
+        [("passphrase", Value::Text(&passphrase.0)), ("word", Value::Text(word)), ("amount", Value::Number(amount))];
+    service.ask("relay-bond", &fields).map(|_| ())
+}
+
+/// Has the chain return the bond of the relay `name` at its term's end rather than renew it.
+pub fn end(service: &Service, passphrase: &Secret, name: &str) -> Result<(), Refusal> {
+    let fields = [("passphrase", Value::Text(&passphrase.0)), ("name", Value::Text(name))];
+    service.ask("relay-end", &fields).map(|_| ())
+}
+
 /// This computer's node at `port`, as the wallet takes a node's place.
 fn own(port: u16) -> String {
     format!("127.0.0.1:{port}")
