@@ -10,10 +10,11 @@ use std::fmt::Write as _;
 
 /// A figure on a card of its own: its label, the figure with its unit, and a line beneath.
 fn figure<'a>(name: &'static str, value: String, unit: &str, under: String) -> Element<'a, Message> {
-    let value = row![text(value).size(28).color(style::HEAD), text(unit.to_owned()).size(15).color(style::DIM)]
-        .spacing(6)
-        .align_y(Alignment::End);
-    container(column![cap(name), value, text(under).size(13).color(style::DIM)].spacing(8))
+    let value =
+        row![text(value).size(28).color(style::now().head), text(unit.to_owned()).size(15).color(style::now().dim)]
+            .spacing(6)
+            .align_y(Alignment::End);
+    container(column![cap(name), value, text(under).size(13).color(style::now().dim)].spacing(8))
         .style(style::card)
         .padding(24)
         .width(Length::Fill)
@@ -23,7 +24,7 @@ fn figure<'a>(name: &'static str, value: String, unit: &str, under: String) -> E
 
 /// A round button holding one icon.
 fn round<'a>(drawn: &'static str, pressed: Option<Message>) -> Element<'a, Message> {
-    let colour = if pressed.is_some() { style::INK } else { style::FAINT };
+    let colour = if pressed.is_some() { style::now().ink } else { style::now().faint };
     button(icon(drawn, 18.0, colour))
         .style(style::inside)
         .width(40)
@@ -72,8 +73,8 @@ impl App {
     pub fn run_off(&self) -> Element<'_, Message> {
         let switch = toggler(false).size(22).style(style::switch).on_toggle(|_| Message::Asking(true));
         let about = row![
-            column![text(word("run.is_off")).size(17).font(style::BOLD).color(style::HEAD)]
-                .push(self.died.then(|| text(word("run.died")).size(13).color(style::WARN)))
+            column![text(word("run.is_off")).size(17).font(style::BOLD).color(style::now().head)]
+                .push(self.died.then(|| text(word("run.died")).size(13).color(style::now().warn)))
                 .spacing(4)
                 .width(Length::Fill),
             switch,
@@ -88,36 +89,39 @@ impl App {
         let mine = self.node.1;
         let reward = format!("{} {}", wallet::coins(node::REWARD), word("unit.nlz"));
         let role = |chosen: bool, mines: bool, title: &'static str, line: String, drawn: &'static str| {
-            let lit = if chosen { style::GREEN } else { style::CARD };
+            let lit = if chosen { style::now().green } else { style::now().card };
             let dot = container(space()).width(8).height(8).style(style::fill(lit));
             let ring = container(dot).style(style::radio(chosen)).center_x(18).center_y(18);
             let said = column![
-                text(word(title)).font(style::BOLD).color(style::HEAD),
-                text(line).size(13).color(style::MUTED)
+                text(word(title)).font(style::BOLD).color(style::now().head),
+                text(line).size(13).color(style::now().muted)
             ]
             .spacing(2)
             .width(Length::Fill);
-            button(row![ring, said, icon(drawn, 18.0, style::DIM)].spacing(14).align_y(Alignment::Center))
+            button(row![ring, said, icon(drawn, 18.0, style::now().dim)].spacing(14).align_y(Alignment::Center))
                 .style(style::choice(chosen))
                 .padding([16, 20])
                 .width(Length::Fill)
                 .on_press(Message::Mine(mines))
         };
-        let close = button(icon("x", 18.0, style::INK))
+        let close = button(icon("x", 18.0, style::now().ink))
             .style(style::inside)
             .width(40)
             .height(40)
             .padding(10)
             .on_press(Message::Asking(false));
         let rewards = mine.then(|| {
-            row![text(word("settings.rewards")).color(style::HEAD).width(Length::Fill), self.rewards()]
+            row![text(word("settings.rewards")).color(style::now().head).width(Length::Fill), self.rewards()]
                 .align_y(Alignment::Center)
         });
         let no = button(text(word("run.ask.no"))).style(style::tall).padding([14, 22]).on_press(Message::Asking(false));
         let yes = button(text(word("run.ask.yes")).font(style::BOLD)).style(style::act).padding([14, 24]);
         let dialog = column![
-            row![text(word("run.ask.title")).size(20).font(style::BOLD).color(style::HEAD).width(Length::Fill), close]
-                .align_y(Alignment::Center),
+            row![
+                text(word("run.ask.title")).size(20).font(style::BOLD).color(style::now().head).width(Length::Fill),
+                close
+            ]
+            .align_y(Alignment::Center),
             role(!mine, false, "first.role.node", word("first.role.node.text").to_owned(), "node"),
             role(mine, true, "first.role.miner", said("first.role.miner.text", &[("reward", &reward)]), "pick"),
         ]
@@ -138,22 +142,25 @@ impl App {
     /// Mining: the switch, the rate now and over the last hour, what it has found, and its settings.
     pub fn mining(&self) -> Element<'_, Message> {
         let (seen, on) = (&self.node.2, self.node.1);
-        let lit = if on { style::GREEN } else { style::DIM };
+        let lit = if on { style::now().green } else { style::now().dim };
         let state = row![
             container(space()).width(8).height(8).style(style::fill(lit)),
-            text(word(if on { "mining.on" } else { "mining.off" })).size(17).color(style::HEAD).width(Length::Fill),
+            text(word(if on { "mining.on" } else { "mining.off" }))
+                .size(17)
+                .color(style::now().head)
+                .width(Length::Fill),
             toggler(on).size(22).style(style::switch).on_toggle(Message::Mining),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
         let rate = self.rate().filter(|_| on).unwrap_or(0);
         let rate = row![
-            text(grouped(rate)).size(56).color(if on { style::HEAD } else { style::DIM }),
-            container(text(word("mining.unit")).color(style::DIM)).padding(iced::padding::bottom(12)),
+            text(grouped(rate)).size(56).color(if on { style::now().head } else { style::now().dim }),
+            container(text(word("mining.unit")).color(style::now().dim)).padding(iced::padding::bottom(12)),
         ]
         .spacing(12)
         .align_y(Alignment::End);
-        let small = |name: &'static str| text(word(name)).font(style::MONO).size(11).color(style::DIM);
+        let small = |name: &'static str| text(word(name)).font(style::MONO).size(11).color(style::now().dim);
         let hour = (on && !self.rates().is_empty()).then(|| {
             column![
                 chart(self.rates()),
@@ -201,7 +208,7 @@ impl App {
         let cells: Vec<u16> = (0..most).collect();
         let cells = cells.chunks(8).map(|eight| {
             let cells = eight.iter().map(|&at| {
-                let lit = if at < threads { style::INK } else { style::FIELD };
+                let lit = if at < threads { style::now().ink } else { style::now().field };
                 container(space()).width(Length::Fill).height(22).style(style::block(lit, 6.0)).into()
             });
             Row::with_children(cells).spacing(6).into()
@@ -211,7 +218,7 @@ impl App {
         let fast = container(row![fast(true, "mining.fast.on"), fast(false, "mining.fast.off")])
             .style(style::track)
             .padding(3);
-        let head = |name: &'static str| text(word(name)).color(style::HEAD).width(Length::Fill);
+        let head = |name: &'static str| text(word(name)).color(style::now().head).width(Length::Fill);
         let settings = column![
             cap("nav.settings"),
             row![head("mining.threads"), stepper].align_y(Alignment::Center),
@@ -233,11 +240,15 @@ impl App {
 
     /// Since when the node runs, at which port, and the button that stops it.
     fn node_run(&self) -> Column<'_, Message> {
-        let since =
-            self.node.2.since.as_ref().map(|time| text(said("node.running", &[("time", time)])).color(style::HEAD));
+        let since = self
+            .node
+            .2
+            .since
+            .as_ref()
+            .map(|time| text(said("node.running", &[("time", time)])).color(style::now().head));
         let stopping = self.stopping.is_some();
         let name = text(word(if stopping { "node.stopping" } else { "node.stop" }));
-        let stop = button(row![icon("stop", 18.0, style::INK), name].spacing(8).align_y(Alignment::Center))
+        let stop = button(row![icon("stop", 18.0, style::now().ink), name].spacing(8).align_y(Alignment::Center))
             .style(style::inside)
             .padding([9, 18])
             .on_press_maybe((!stopping).then_some(Message::Stop));
@@ -245,8 +256,10 @@ impl App {
             note(&said("node.moved", &[("asked", &asked.to_string()), ("port", &port.to_string())]))
         });
         // The port the node took, which is the next free one where the asked one was held.
-        let port =
-            text(said("node.port", &[("port", &self.port().to_string())])).font(style::MONO).size(12).color(style::DIM);
+        let port = text(said("node.port", &[("port", &self.port().to_string())]))
+            .font(style::MONO)
+            .size(12)
+            .color(style::now().dim);
         column![].push(since).push(port).push(stop).push(moved).spacing(14)
     }
 
@@ -265,17 +278,18 @@ impl App {
             let part = u16::try_from(own.saturating_mul(1_000) / all.max(1)).unwrap_or(1_000);
             let of = said("node.catching.of", &[("height", &grouped(own)), ("all", &grouped(all))]);
             let bar = progress_bar(0.0..=1_000.0, f32::from(part)).girth(3).style(|_| progress_bar::Style {
-                background: style::EDGE2.into(),
-                bar: style::GREEN.into(),
+                background: style::now().edge2.into(),
+                bar: style::now().green.into(),
                 border: iced::border::rounded(99),
             });
-            let said = text(word("node.catching")).size(17).font(style::BOLD).color(style::HEAD).width(Length::Fill);
-            let percent = text(format!("{}%", part / 10)).size(28).color(style::HEAD);
+            let said =
+                text(word("node.catching")).size(17).font(style::BOLD).color(style::now().head).width(Length::Fill);
+            let percent = text(format!("{}%", part / 10)).size(28).color(style::now().head);
             container(
                 column![
                     row![said, percent].spacing(24).align_y(Alignment::Center),
                     bar,
-                    text(of).size(13).color(style::DIM)
+                    text(of).size(13).color(style::now().dim)
                 ]
                 .spacing(14),
             )
@@ -313,7 +327,10 @@ impl App {
                 row![
                     cell(grouped(*block)),
                     cell(time.clone()),
-                    text(by).color(if *own { style::GREEN } else { style::MUTED }).width(wide).align_x(Alignment::End)
+                    text(by)
+                        .color(if *own { style::now().green } else { style::now().muted })
+                        .width(wide)
+                        .align_x(Alignment::End)
                 ]
                 .padding([14, 8])
                 .into(),
@@ -321,7 +338,7 @@ impl App {
         });
         let none = seen.blocks.is_empty().then(|| note(word("node.recent.none")));
         let recent = column![
-            text(word("node.recent")).size(17).font(style::BOLD).color(style::HEAD),
+            text(word("node.recent")).size(17).font(style::BOLD).color(style::now().head),
             row![
                 cap("node.col.block").width(narrow),
                 cap("node.col.when").width(narrow),

@@ -1,6 +1,6 @@
 # Null0z apps
 
-The Null0z desktop app: a wallet first, and a node and NLZ Router beside it, for Windows and Linux.
+The Null0z desktop app: a wallet first, and a node beside it, for Windows and Linux.
 
 Issues and pull requests go to [null0z-protocol/null0z](https://github.com/null0z-protocol/null0z).
 
@@ -10,8 +10,8 @@ Issues and pull requests go to [null0z-protocol/null0z](https://github.com/null0
   the passphrase onto Home.
 - It drives the coin's `wallet` program, shipped beside it: once open, as `wallet serve`, which holds the wallet,
   so the app keeps no key. It asks for the passphrase again for each payment.
-- Send, Receive, Move between the private and the public balance, and Activity; running a node; browsing through
-  NLZ Router.
+- Send, Receive, Move between the private and the public balance, and Activity; running a node, mining
+  and running a relay.
 
 ## Building
 

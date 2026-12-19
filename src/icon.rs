@@ -16,11 +16,17 @@ pub fn icon<'a>(name: &str, size: f32, colour: Color) -> Svg<'a, Theme> {
 
 /// The coin's mark, green.
 pub fn mark<'a>(size: f32) -> Svg<'a, Theme> {
-    icon("mark", size, style::GREEN)
+    icon("mark", size, style::now().green)
+}
+
+/// The lines of the icon `name` alone, without the frame that sizes and colours them: for a drawing that holds it.
+pub fn lines(name: &str) -> &'static str {
+    let drawn = ICONS.iter().find(|(known, _)| *known == name).map_or("", |(_, drawn)| drawn);
+    drawn.split_once('>').and_then(|(_, lines)| lines.strip_suffix("</svg>")).unwrap_or_default()
 }
 
 #[rustfmt::skip]
-const ICONS: [(&str, &str); 25] = [
+const ICONS: [(&str, &str); 30] = [
     ("mark", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'><path d='M12 1.900 20.800 6.900v10.200L12 22.100 3.200 17.100V6.900z'/><rect x='9' y='6.900' width='6' height='10.200' rx='3'/><path d='M14.300 8 9.700 16'/></svg>"),
     ("home", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M4 11.500 12 4.500l8 7'/><path d='M6.500 10v9.500h11V10'/></svg>"),
     ("up", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M12 19V5'/><path d='M6 11l6-6 6 6'/></svg>"),
@@ -46,4 +52,9 @@ const ICONS: [(&str, &str); 25] = [
     ("left", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M14.500 6l-6 6 6 6'/></svg>"),
     ("folder", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M3.500 7A1.500 1.500 0 0 1 5 5.500h4l2 2.500h8A1.500 1.500 0 0 1 20.500 9.500V17A1.500 1.500 0 0 1 19 18.500H5A1.500 1.500 0 0 1 3.500 17z'/></svg>"),
     ("x", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M6 6l12 12'/><path d='M18 6 6 18'/></svg>"),
+    ("key", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='8' cy='12' r='3.500'/><path d='M11.500 12H21'/><path d='M17.500 12v3'/><path d='M20.500 12v2'/></svg>"),
+    ("palette", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M12 3a9 9 0 1 0 0 18c1.400 0 2-.900 2-1.800 0-1.300-1-1.700-1-2.700 0-.900.700-1.500 1.600-1.500H17a4 4 0 0 0 4-4c0-4.400-4-8-9-8z'/><path d='M7.500 12.500h.010'/><path d='M10.500 8.300h.010'/><path d='M15 8.800h.010'/></svg>"),
+    ("card", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='5.500' width='18' height='13' rx='2'/><path d='M3 10h18'/><path d='M6.500 14.800h4'/></svg>"),
+    ("more", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path stroke-width='2.600' d='M12 5.500h.010M12 12h.010M12 18.500h.010'/></svg>"),
+    ("clock", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='8.500'/><path d='M12 7.500V12l3 2'/></svg>"),
 ];

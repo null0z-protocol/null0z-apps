@@ -103,8 +103,12 @@ pub fn settle(folder: &Path) -> Result<(), String> {
 /// places for one home's links are few. Not otherwise: a refused link here costs seconds a read.
 pub fn node_at(folder: &Path, own: Option<u16>) -> Option<String> {
     let peers = fs::read_to_string(folder.join("peers")).ok()?;
-    let far = peers.split_whitespace().find(|peer| answers(peer)).or_else(|| peers.split_whitespace().next())?;
-    Some(own.map_or_else(|| far.to_owned(), |port| format!("{},{far}", self::own(port))))
+    let first = peers.split_whitespace().find(|peer| answers(peer)).or_else(|| peers.split_whitespace().next())?;
+    // The one that answers first, then the others: the wallet falls back on them, and asks two whether this
+    // computer can be reached.
+    let far: Vec<&str> = std::iter::once(first).chain(peers.split_whitespace().filter(|peer| *peer != first)).collect();
+    let far = far.join(",");
+    Some(own.map_or_else(|| far.clone(), |port| format!("{},{far}", self::own(port))))
 }
 
 /// Keeps what the wallet says as it works in `file`, begun afresh each start as `node.log` is, each line with the

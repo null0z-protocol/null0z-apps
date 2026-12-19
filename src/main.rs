@@ -6,9 +6,12 @@
 // On Windows no console window opens beside the app's own.
 #![windows_subsystem = "windows"]
 
+mod aside;
 mod help;
 mod icon;
+mod look;
 mod node;
+mod private;
 mod relay;
 #[cfg(feature = "public-test-network")]
 mod remember;
@@ -34,7 +37,13 @@ const MARK: &[u8] = include_bytes!("../assets/icon.rgba");
 
 fn main() -> iced::Result {
     // A second start shows the running copy's window and ends.
-    let Some(alone) = tray::alone(&wallet::folder()) else { return Ok(()) };
+    let folder = wallet::folder();
+    let Some(alone) = tray::alone(&folder) else { return Ok(()) };
+    // Before any secret is read or written there. A folder other accounts can still read keeps no passphrase.
+    if !private::make(&folder) {
+        #[cfg(feature = "public-test-network")]
+        let _ = remember::forget(&folder);
+    }
     // Made before the window, on the thread whose event loop serves it; handed to the app once.
     let tray = std::cell::Cell::new(Some(tray::Tray::new(MARK, 64, alone)));
     iced::application(move || App::boot(tray.take()), App::update, App::view)
@@ -186,6 +195,7 @@ impl Payment {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum After {
     Off,
+    Aside,
     Again,
     Quit,
 }
@@ -210,6 +220,16 @@ enum Message {
     /// "Open without the passphrase on this computer" turned on (on Locked, for the next Open) or off.
     #[cfg(feature = "public-test-network")]
     Remember(bool),
+    /// The dialog that sets this wallet aside for another, opened or closed.
+    Another(bool),
+    /// Yes in that dialog.
+    AnotherGo,
+    /// A wallet set aside, chosen on the first screen to be brought back: its folder's name.
+    Return(String),
+    /// A wallet was set aside or brought back, or why not, and the wallets set aside now.
+    Moved(Result<(), String>, Vec<(String, u64)>),
+    /// The wallets set aside, newest first, each with the time it was set aside at.
+    Asides(Vec<(String, u64)>),
     /// Another screen, from the side list.
     Go(Screen),
     /// The balances in NLZ, private and public, and the older notes that move at the next payment.
@@ -270,6 +290,14 @@ enum Message {
     Fast(bool),
     /// The minutes the wallet stays open idle.
     IdleFor(u64),
+    /// Dark mode on, or off for the light theme.
+    Dark(bool),
+    /// The dialog that changes the private card (0) or the public one, opened, or closed.
+    Card(Option<usize>),
+    /// The colour chosen for the card whose dialog is open.
+    Colour(usize),
+    /// The style chosen for the card whose dialog is open.
+    Styled(usize),
     /// Help's topic.
     Topic(usize),
     /// Show the passphrase as typed, or hide it again.
@@ -440,6 +468,10 @@ struct App {
     asking: bool,
     /// The choices the folder keeps.
     kept: settings::Kept,
+    /// How the app looks, as the folder keeps it.
+    look: look::Look,
+    /// The card whose dialog is open.
+    editing: Option<usize>,
     /// Whether a message to read the node's log again is on its way.
     watched: bool,
     /// Help's topic.
@@ -468,6 +500,10 @@ struct App {
     size: Option<u64>,
     /// This computer as a relay.
     relay: relay::Relay,
+    /// Whether the dialog that sets the wallet aside for another is open, and whether that is under way.
+    another: (bool, bool),
+    /// The wallets set aside here, newest first, each with the seconds since 1970 it was set aside at.
+    asides: Vec<(String, u64)>,
 }
 
 impl App {
@@ -482,6 +518,8 @@ impl App {
         Self {
             asking: false,
             kept: settings::Kept::read(&folder),
+            look: look::Look::read(&folder),
+            editing: None,
             watched: false,
             topic: 0,
             before: None,
@@ -496,6 +534,8 @@ impl App {
             turned: None,
             size: None,
             relay: relay::Relay::default(),
+            another: (false, false),
+            asides: Vec::new(),
             folder,
             screen: if first { Screen::Setup } else { Screen::Locked },
             new: true,
@@ -548,6 +588,7 @@ impl App {
     fn boot(tray: Option<tray::Tray>) -> (Self, Task<Message>) {
         let mut app = Self::new();
         app.tray = tray;
+        style::set(!app.look.dark);
         let asks = app.tray_asks();
         // The node mines while the wallet is still locked.
         let resumed = app.resume();
@@ -557,7 +598,8 @@ impl App {
         let calls = if app.screen == Screen::Locked {
             Task::perform(off(move || wallet::calls_at(&folder)), Message::Calls)
         } else {
-            Task::none()
+            // And where no wallet is, it says which were set aside.
+            Task::perform(off(move || aside::asides_at(&folder)), Message::Asides)
         };
         (app, Task::batch([asks, calls, resumed, kept]))
     }
@@ -668,6 +710,7 @@ impl App {
         }
         match self.stopping.take() {
             Some(After::Again) => self.ready(),
+            Some(After::Aside) => self.set_aside(),
             _ => Task::none(),
         }
     }
@@ -696,6 +739,8 @@ impl App {
                 | Message::Idle
                 | Message::Price(_)
                 | Message::Calls(_)
+                | Message::Moved(..)
+                | Message::Asides(_)
                 | Message::Sized(_)
                 | Message::Changed(_)
                 | Message::Requested(..)
@@ -912,6 +957,12 @@ impl App {
         if let Some(task) = self.remembered(message) {
             return Some(task);
         }
+        if self.looks(message) {
+            return Some(Task::none());
+        }
+        if let Some(task) = self.aside_step(message) {
+            return Some(task);
+        }
         match *message {
             Message::Mine(mine) => self.node.1 = mine,
             Message::Start => {
@@ -1081,7 +1132,7 @@ impl App {
 
     /// Locked: the balances, the payments and every field wiped here, and the service told to wipe what it keeps.
     fn lock(&mut self) -> Task<Message> {
-        (self.before, self.asking, self.revealed) = (None, false, false);
+        (self.before, self.asking, self.revealed, self.editing) = (None, false, false, None);
         (self.forgot, self.changing, self.request) = (false, (false, false), None);
         (self.relay.seen, self.relay.asking, self.relay.agreed) = (None, None, false);
         (self.balances, self.failure, self.mining, self.chain) = (None, None, None, Chain::Reading(None, None));
@@ -1742,7 +1793,7 @@ impl App {
     fn passphrase(&self) -> Element<'_, Message> {
         let wrong = self.failure.as_ref().is_some_and(|refusal| refusal.code == "passphrase");
         column![entry(word("send.passphrase"), 3, &self.fields[3], true)]
-            .push(wrong.then(|| text(word("send.passphrase.wrong")).color(style::WARN)))
+            .push(wrong.then(|| text(word("send.passphrase.wrong")).color(style::now().warn)))
             .spacing(8)
             .into()
     }
@@ -1832,7 +1883,7 @@ impl App {
 
     fn view(&self) -> Element<'_, Message> {
         if self.stopping == Some(After::Quit) {
-            let said = text(word("node.stopping")).size(17).color(style::HEAD);
+            let said = text(word("node.stopping")).size(17).color(style::now().head);
             return center(column![icon::mark(56.0), said].spacing(24).align_x(Alignment::Center)).into();
         }
         match self.screen {
@@ -1863,17 +1914,17 @@ impl App {
             .on_press_maybe(self.busy.is_none().then_some(Message::Next));
         let page = column![
             icon::mark(56.0),
-            text(word("locked.title")).size(24).font(style::BOLD).color(style::HEAD),
-            text(word("locked.lead")).color(style::MUTED),
+            text(word("locked.title")).size(24).font(style::BOLD).color(style::now().head),
+            text(word("locked.lead")).color(style::now().muted),
         ]
         .push(container(self.secret("first.pass.one", 0, None)).padding(padding::top(12)))
-        .push(self.error.clone().map(|error| text(error).color(style::WARN)));
+        .push(self.error.clone().map(|error| text(error).color(style::now().warn)));
         #[cfg(feature = "public-test-network")]
         let page = page.push(self.remembers());
         let page = page
             .push(open)
             .push(self.can("restore").then(|| {
-                button(text(word("locked.forgot")).size(13).color(style::MUTED))
+                button(text(word("locked.forgot")).size(13).color(style::now().muted))
                     .style(button::text)
                     .on_press(Message::Forgot)
             }))
@@ -1881,14 +1932,18 @@ impl App {
             .align_x(Alignment::Center)
             .max_width(408);
         let page = column![self.top(), container(page).center_x(Length::Fill).padding(padding::top(72))];
-        container(page.padding([24, 32])).width(Length::Fill).height(Length::Fill).into()
+        let page = container(page.padding([24, 32])).width(Length::Fill).height(Length::Fill);
+        match self.dialog() {
+            Some(dialog) => stack![page, opaque(container(center(dialog)).style(style::veil).padding(16))].into(),
+            None => page.into(),
+        }
     }
 
     /// Locked's switch that keeps the passphrase for the next start, in a build for the public test network.
     #[cfg(feature = "public-test-network")]
     fn remembers(&self) -> Element<'_, Message> {
         let switch = iced::widget::toggler(self.remember.0).size(20).style(style::switch);
-        row![text(word("locked.remember")).size(14).color(style::MUTED).width(Length::Fill)]
+        row![text(word("locked.remember")).size(14).color(style::now().muted).width(Length::Fill)]
             .push(switch.on_toggle(Message::Remember))
             .align_y(Alignment::Center)
             .into()
@@ -1896,14 +1951,16 @@ impl App {
 
     /// The top of a screen before the wallet is open: the coin's mark, then Help and Quit.
     fn top(&self) -> Element<'_, Message> {
-        let help = row![icon("help", 18.0, style::INK), text(word("first.help"))].spacing(8).align_y(Alignment::Center);
+        let help =
+            row![icon("help", 18.0, style::now().ink), text(word("first.help"))].spacing(8).align_y(Alignment::Center);
         let help = button(help).style(style::plain).padding([9, 18]).on_press(Message::Go(Screen::Help));
         let quit = button(text(word("first.quit")))
             .style(style::plain)
             .padding([9, 18])
             .on_press(Message::Tray(Some(tray::Asked::Quit)));
         // Help's Back is up here, where a long topic in a small window cannot push it out of sight.
-        let back = row![icon("left", 18.0, style::INK), text(word("first.back"))].spacing(8).align_y(Alignment::Center);
+        let back =
+            row![icon("left", 18.0, style::now().ink), text(word("first.back"))].spacing(8).align_y(Alignment::Center);
         let back = button(back).style(style::plain).padding([9, 18]).on_press(Message::Back);
         row![mark(), space().width(Length::Fill)]
             .push((self.screen != Screen::Help).then_some(help))
@@ -1928,7 +1985,7 @@ impl App {
             .on_press(Message::Reveal);
         let end = end.unwrap_or_else(|| show.into());
         let field = container(row![typed, end].spacing(12).align_y(Alignment::Center))
-            .style(style::block(style::FIELD, 12.0))
+            .style(style::block(style::now().field, 12.0))
             .padding(padding::left(14).right(6).top(4).bottom(4));
         column![cap(label), field].spacing(8).into()
     }
@@ -1940,6 +1997,7 @@ impl App {
                 let body = column![
                     choice(self.new, true, "first.wallet.new", "first.wallet.new.text"),
                     choice(!self.new, false, "first.wallet.restore", "first.wallet.restore.text"),
+                    self.set_aside_before(),
                 ];
                 (word("first.wallet.title"), word("first.wallet.lead"), body.spacing(12).into(), 1)
             }
@@ -1957,10 +2015,14 @@ impl App {
             _ => "first.pass.go",
         };
         let back = (!matches!(self.screen, Screen::Setup | Screen::Help)).then(|| {
-            button(row![icon("left", 18.0, style::INK), text(word("first.back"))].spacing(8).align_y(Alignment::Center))
-                .style(style::tall)
-                .padding([14, 22])
-                .on_press(Message::Back)
+            button(
+                row![icon("left", 18.0, style::now().ink), text(word("first.back"))]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            )
+            .style(style::tall)
+            .padding([14, 22])
+            .on_press(Message::Back)
         });
         let ready = self.busy.is_none().then_some(Message::Next);
         let on = button(text(word(go)).font(style::BOLD)).style(style::act).padding([14, 24]).on_press_maybe(ready);
@@ -1971,23 +2033,26 @@ impl App {
             .align_y(Alignment::Center);
         // Where the page is of the two: a bar a step, the one reached lit, and the count beside them.
         let bar = |lit: bool| {
-            container(space()).width(28).height(3).style(style::fill(if lit { style::INK } else { style::EDGE2 }))
+            container(space()).width(28).height(3).style(style::fill(if lit {
+                style::now().ink
+            } else {
+                style::now().edge2
+            }))
         };
         let count = format!("{} {step} {} 2", word("first.step"), word("first.of")).to_uppercase();
-        let count = text(count).font(style::MONO).size(11).color(style::DIM);
+        let count = text(count).font(style::MONO).size(11).color(style::now().dim);
         let steps = row![bar(true), bar(step > 1), space().width(4), count].spacing(6).align_y(Alignment::Center);
-        let lead = container(text(lead).size(16).color(style::MUTED)).max_width(544);
-        let error = self
-            .error
-            .clone()
-            .map(|error| row![icon("x", 16.0, style::WARN), text(error).size(13).color(style::WARN)].spacing(8));
+        let lead = container(text(lead).size(16).color(style::now().muted)).max_width(544);
+        let error = self.error.clone().map(|error| {
+            row![icon("x", 16.0, style::now().warn), text(error).size(13).color(style::now().warn)].spacing(8)
+        });
         // Help's topic scrolls by itself. The other pages scroll where the window is too low for them, and keep the
         // error and the buttons at the foot whole.
         let body =
             if self.screen == Screen::Help { body } else { scrollable(body).spacing(10).height(Length::Fill).into() };
         let page = column![]
             .push((step > 0).then_some(steps))
-            .push(text(title).size(32).font(style::BOLD).color(style::HEAD))
+            .push(text(title).size(32).font(style::BOLD).color(style::now().head))
             .push((self.screen != Screen::Help).then_some(lead))
             .push(body)
             .push(error)
@@ -2006,7 +2071,7 @@ impl App {
             let cells = (0..4).map(|c| {
                 let at = r * 4 + c;
                 let (shown, edge) = inside(at);
-                let number = text(format!("{:>2}", at + 1)).font(style::MONO).size(11).color(style::DIM);
+                let number = text(format!("{:>2}", at + 1)).font(style::MONO).size(11).color(style::now().dim);
                 container(row![number, shown].spacing(10).align_y(Alignment::Center))
                     .style(style::boxed(edge))
                     .padding([0, 14])
@@ -2043,20 +2108,20 @@ impl App {
         let words: Vec<&str> = self.words.0.split_whitespace().collect();
         let grid = Self::boxes(|at| {
             let word = words.get(at).copied().unwrap_or_default().to_owned();
-            (text(word).font(style::MONO).size(14).into(), style::EDGE)
+            (text(word).font(style::MONO).size(14).into(), style::now().edge)
         });
-        let warning = row![icon("lock", 16.0, style::DIM), note(word("first.words.warning"))].spacing(10);
+        let warning = row![icon("lock", 16.0, style::now().dim), note(word("first.words.warning"))].spacing(10);
         column![grid, warning].spacing(20).into()
     }
 
     /// The grid with three of its words to type back, the rest hidden.
     fn words_checked(&self) -> Element<'_, Message> {
         Self::boxes(|at| match CHECKED.iter().position(|n| *n == at + 1) {
-            Some(field) if self.missed == Some(field) => (self.typed_box(field), style::WARN),
-            Some(field) => (self.typed_box(field), style::QUIET),
+            Some(field) if self.missed == Some(field) => (self.typed_box(field), style::now().warn),
+            Some(field) => (self.typed_box(field), style::now().quiet),
             None => (
-                text("\u{b7}\u{b7}\u{b7}\u{b7}\u{b7}").font(style::MONO).size(14).color(style::DIM).into(),
-                style::EDGE,
+                text("\u{b7}\u{b7}\u{b7}\u{b7}\u{b7}").font(style::MONO).size(14).color(style::now().dim).into(),
+                style::now().edge,
             ),
         })
     }
@@ -2068,7 +2133,7 @@ impl App {
         let grid = Self::boxes(|at| {
             let typed = starts(at);
             let wrong = !typed.is_empty() && !BIP39.lines().any(|word| word.starts_with(&typed));
-            (self.typed_box(at), if wrong { style::WARN } else { style::EDGE })
+            (self.typed_box(at), if wrong { style::now().warn } else { style::now().edge })
         });
         let (at, typed) = (self.typing, starts(self.typing));
         let fits = BIP39.lines().filter(|word| !typed.is_empty() && word.starts_with(&typed) && *word != typed);
@@ -2093,7 +2158,7 @@ impl App {
             _ => 4,
         };
         let meter = (0..4).map(|at| {
-            let colour = if at < lit { style::INK } else { style::EDGE2 };
+            let colour = if at < lit { style::now().ink } else { style::now().edge2 };
             container(space()).width(Length::Fill).height(3).style(style::fill(colour)).into()
         });
         let strength = if length < LEAST {
@@ -2102,10 +2167,13 @@ impl App {
             word("first.pass.strength").to_owned()
         };
         let same = length > 0 && self.fields[0] == self.fields[1];
-        let tick: Element<'_, Message> =
-            if same { container(icon("check", 18.0, style::GREEN)).padding([0, 10]).into() } else { space().into() };
+        let tick: Element<'_, Message> = if same {
+            container(icon("check", 18.0, style::now().green)).padding([0, 10]).into()
+        } else {
+            space().into()
+        };
         let path = container(text(self.folder.display().to_string()).font(style::MONO).size(13))
-            .style(style::block(style::FIELD, 12.0))
+            .style(style::block(style::now().field, 12.0))
             .padding([12, 14])
             .width(Length::Fill);
         let narrow = column![
@@ -2123,7 +2191,7 @@ impl App {
     fn opened(&self) -> Element<'_, Message> {
         let entry = |screen: Screen, name: &'static str, drawn: &'static str| {
             let current = self.screen == screen || screen == self.from && self.paying();
-            let colour = if current { style::INK } else { style::MUTED };
+            let colour = if current { style::now().ink } else { style::now().muted };
             button(row![icon(drawn, 18.0, colour), text(word(name))].spacing(12).align_y(Alignment::Center))
                 .style(style::nav(current))
                 .padding([8, 11])
@@ -2152,12 +2220,17 @@ impl App {
         .push((!self.runs()).then(|| entry(Screen::Node, "nav.run", "power")))
         .push(self.relays().then(|| entry(Screen::Relay, "nav.relay", "relay")))
         .push(space().height(Length::Fill))
-        .push(container(space()).width(Length::Fill).height(1).style(style::fill(style::LINE)))
+        .push(container(space()).width(Length::Fill).height(1).style(style::fill(style::now().line)))
         .push(state)
         .spacing(2)
         .padding(padding::top(24).left(12).right(12).bottom(20));
         let round = |drawn: &'static str, pressed: Message| {
-            button(icon(drawn, 18.0, style::INK)).style(style::plain).width(40).height(40).padding(10).on_press(pressed)
+            button(icon(drawn, 18.0, style::now().ink))
+                .style(style::plain)
+                .width(40)
+                .height(40)
+                .padding(10)
+                .on_press(pressed)
         };
         let title = match if self.paying() { self.from } else { self.screen } {
             Screen::Send => "nav.send",
@@ -2173,7 +2246,7 @@ impl App {
             _ => "nav.home",
         };
         let head = row![
-            text(word(title)).size(24).font(style::BOLD).color(style::HEAD).width(Length::Fill),
+            text(word(title)).size(24).font(style::BOLD).color(style::now().head).width(Length::Fill),
             round("eye", Message::Hide),
             round("lock", Message::Lock),
             round("help", Message::Go(Screen::Help)),
@@ -2196,8 +2269,11 @@ impl App {
             _ => self.home(),
         };
         let failed = self.screen == Screen::Failed;
-        let error =
-            self.error.clone().filter(|_| !failed && !self.changing.0).map(|error| text(error).color(style::WARN));
+        let error = self
+            .error
+            .clone()
+            .filter(|_| !failed && !self.changing.0)
+            .map(|error| text(error).color(style::now().warn));
         // The title, and Activity's filter, stay put while the page under them scrolls.
         let pinned = (self.screen == Screen::Activity).then(|| self.shown_tabs());
         let top = column![head].push(pinned).padding(padding::left(40).right(40).bottom(16)).max_width(1080);
@@ -2207,50 +2283,66 @@ impl App {
             container(side).style(style::side).width(232).height(Length::Fill),
             container(page).width(Length::Fill),
         ];
-        let relay = self.relay.asking.as_ref().filter(|_| self.screen == Screen::Relay);
-        if self.asking || self.changing.0 || relay.is_some() {
-            let dialog = match relay {
-                Some(on) => self.relay_asking(on),
-                None if self.asking => self.asking(),
-                None => self.changing(),
-            };
-            let veil = container(center(dialog)).style(style::veil).padding(16);
-            return stack![whole, opaque(veil)].into();
+        match self.dialog() {
+            Some(dialog) => stack![whole, opaque(container(center(dialog)).style(style::veil).padding(16))].into(),
+            None => whole.into(),
         }
-        whole.into()
+    }
+
+    /// The dialog over the screen, if one is open.
+    fn dialog(&self) -> Option<Element<'_, Message>> {
+        let relay = self.relay.asking.as_ref().filter(|_| self.screen == Screen::Relay);
+        Some(match (relay, self.editing) {
+            (Some(on), _) => self.relay_asking(on),
+            _ if self.asking => self.asking(),
+            (_, Some(which)) => self.card_editing(which),
+            _ if self.changing.0 => self.changing(),
+            _ if self.another.0 => self.another(),
+            _ => return None,
+        })
     }
 
     /// How the wallet stands with the chain, on every screen: its state, the block, the peers or relays, the network.
     fn state(&self) -> Column<'_, Message> {
         // How the wallet stands with the chain, on every screen.
         let (state, lit) = match self.chain {
-            Chain::Reading(..) => ("state.catching_up", style::DIM),
-            Chain::Read(_) if !self.read() => ("state.reading", style::DIM),
-            Chain::Read(_) => ("state.up_to_date", style::GREEN),
-            Chain::Unreachable => ("state.unreachable", style::WARN),
+            Chain::Reading(..) => ("state.catching_up", style::now().dim),
+            Chain::Read(_) if !self.read() => ("state.reading", style::now().dim),
+            Chain::Read(_) => ("state.up_to_date", style::now().green),
+            Chain::Unreachable => ("state.unreachable", style::now().warn),
         };
-        let quiet = |said: String| text(said).size(13).color(style::DIM);
+        let quiet = |said: String| text(said).size(13).color(style::now().dim);
         let block = match self.chain {
             Chain::Read(height) | Chain::Reading(Some(height), _) => {
                 Some(format!("{} {}", word("state.block"), grouped(height)))
             }
             _ => None,
         };
-        // A node of this computer's is read directly: its peers are said in the relays' place.
-        let peers = self.node.2.peers.filter(|_| self.node.0.is_some());
-        let peers = peers.map(|peers| match peers {
-            1 => word("state.peers.one").to_owned(),
-            _ => said("state.peers", &[("n", &peers.to_string())]),
-        });
         let relays = self.folder.join("store").with_extension("relays").exists();
-        let relays = (relays && block.is_some() && peers.is_none()).then(|| word("state.relays").to_owned());
-        let parts: Vec<String> = [block, peers, relays].into_iter().flatten().collect();
+        // With a node of its own the wallet reads through it, not through relays.
+        let relays = (relays && block.is_some() && self.node.0.is_none()).then(|| word("state.relays").to_owned());
+        let parts: Vec<String> = [block, relays].into_iter().flatten().collect();
+        // This computer's node, apart from the wallet: how far it has fetched while behind, else its peers.
+        let seen = &self.node.2;
+        let all = match self.chain {
+            Chain::Read(height) | Chain::Reading(Some(height), _) => Some(height),
+            _ => None,
+        };
+        let node = self.node.0.is_some().then(|| match seen.height.zip(all).filter(|(own, all)| own < all) {
+            Some((own, all)) => said("state.node.behind", &[("height", &grouped(own)), ("all", &grouped(all))]),
+            None => match seen.peers {
+                Some(1) => word("state.node.peer").to_owned(),
+                Some(peers) => said("state.node.peers", &[("n", &peers.to_string())]),
+                None => word("state.node.starting").to_owned(),
+            },
+        });
         column![
             row![container(space()).width(8).height(8).style(style::fill(lit)), text(word(state)).size(13)]
                 .spacing(8)
                 .align_y(Alignment::Center),
         ]
         .push((!parts.is_empty()).then(|| quiet(parts.join(" · "))))
+        .push(node.map(quiet))
         .push(quiet(word("state.network.test").to_owned()))
         .spacing(6)
         .padding(padding::top(16).left(12))
@@ -2273,7 +2365,7 @@ impl App {
         };
         let typed = wallet::units(&self.fields[1].0);
         let available = self.available().map(|have| format!("{} {}", wallet::coins(have), word("send.available")));
-        let optional = text(word("send.optional")).size(13).color(style::DIM);
+        let optional = text(word("send.optional")).size(13).color(style::now().dim);
         let form =
             column![
                 column![
@@ -2284,20 +2376,20 @@ impl App {
                 .spacing(8),
                 column![
                     row![label("send.amount"), space().width(Length::Fill)]
-                        .push(available.map(|available| text(available).size(13).color(style::DIM)))
+                        .push(available.map(|available| text(available).size(13).color(style::now().dim)))
                         .align_y(Alignment::Center)
                         .spacing(12),
-                    row![field(1, ""), text(word("unit.nlz")).color(style::DIM), small("send.all", Message::All)]
+                    row![field(1, ""), text(word("unit.nlz")).color(style::now().dim), small("send.all", Message::All)]
                         .spacing(12)
                         .align_y(Alignment::Center),
                 ]
-                .push(self.short().map(|short| text(short).color(style::WARN)))
+                .push(self.short().map(|short| text(short).color(style::now().warn)))
                 .spacing(8),
             ]
             .push((!public).then(|| {
                 column![row![label("send.memo"), space().width(Length::Fill), optional], field(2, "")].spacing(8)
             }))
-            .push(public.then(|| text(word("send.public")).color(style::HEAD)))
+            .push(public.then(|| text(word("send.public")).color(style::now().head)))
             .push((public && self.public_pay.1).then(|| self.paid_from()))
             .spacing(24);
         let payment = self.payment();
@@ -2336,7 +2428,7 @@ impl App {
                 .width(Length::Fill)
                 .on_press_maybe(self.sendable(payment.is_some()).then_some(Message::Next)),
         )
-        .push(refused.map(|refused| text(refused.to_owned()).size(13).color(style::WARN)))
+        .push(refused.map(|refused| text(refused.to_owned()).size(13).color(style::now().warn)))
         .push(payment.is_none().then(|| self.missing().map(|missing| note(word(missing)))).flatten())
         .spacing(14);
         column![
@@ -2357,7 +2449,10 @@ impl App {
             return column![note(word("failed.direct.note")), pass].spacing(16);
         }
         let why = self.failure.as_ref().map(|refusal| refusal.message.clone());
-        column![].push(why.map(|why| text(why).font(style::MONO).size(13).color(style::WARN))).push(pass).spacing(8)
+        column![]
+            .push(why.map(|why| text(why).font(style::MONO).size(13).color(style::now().warn)))
+            .push(pass)
+            .spacing(8)
     }
 
     /// How the wallet makes `payment`, and how long it takes: signed alone when the public coins pay in the open,
@@ -2462,17 +2557,17 @@ impl App {
         ];
         let steps = steps.into_iter().enumerate().map(|(at, (name, time))| {
             let (mark, colour) = match at.cmp(&done) {
-                std::cmp::Ordering::Less => ("\u{25cf}", style::GREEN),
-                std::cmp::Ordering::Equal if failed => ("\u{25cf}", style::WARN),
-                std::cmp::Ordering::Equal => ("\u{25cf}", style::INK),
-                std::cmp::Ordering::Greater => ("\u{25cb}", style::DIM),
+                std::cmp::Ordering::Less => ("\u{25cf}", style::now().green),
+                std::cmp::Ordering::Equal if failed => ("\u{25cf}", style::now().warn),
+                std::cmp::Ordering::Equal => ("\u{25cf}", style::now().ink),
+                std::cmp::Ordering::Greater => ("\u{25cb}", style::now().dim),
             };
             let name = if at == done && failed { "failed.step" } else { name };
             let time = if at == done && failed { String::new() } else { time };
             row![
                 text(mark).color(colour).width(16),
                 text(word(name)).width(Length::Fill),
-                text(time).size(13).color(style::DIM)
+                text(time).size(13).color(style::now().dim)
             ]
             .spacing(12)
             .into()
@@ -2482,17 +2577,14 @@ impl App {
         let moved = self.from == Screen::Move;
         let refused = failed.then(|| self.why());
         let progress = column![
-            text(title).size(24).color(style::HEAD),
-            text(lead).color(style::MUTED),
-            text(amount).size(34).color(style::HEAD),
+            text(title).size(24).color(style::now().head),
+            text(lead).color(style::now().muted),
+            text(amount).size(34).color(style::now().head),
             Column::with_children(steps).spacing(12),
         ]
-        .push(
-            self.sent
-                .1
-                .filter(|_| self.screen == Screen::Sent)
-                .map(|relays| text(told(relays)).color(if relays.confirmed { style::GREEN } else { style::MUTED })),
-        )
+        .push(self.sent.1.filter(|_| self.screen == Screen::Sent).map(|relays| {
+            text(told(relays)).color(if relays.confirmed { style::now().green } else { style::now().muted })
+        }))
         .push(refused)
         .push(self.onward(moved))
         .spacing(20);
@@ -2500,7 +2592,10 @@ impl App {
         let to = if payment.to.is_empty() { word(payment.into()).to_owned() } else { short(&payment.to) };
         let most = || said("send.fee.most", &[("fee", &wallet::coins(payment.most()))]);
         let card = column![
-            text(word(if moved { "send.move" } else { "send.payment" })).size(16).font(style::BOLD).color(style::HEAD),
+            text(word(if moved { "send.move" } else { "send.payment" }))
+                .size(16)
+                .font(style::BOLD)
+                .color(style::now().head),
             line("send.to", to),
             line("send.amount", wallet::coins(payment.amount)),
             line("send.fee", fee.map_or_else(most, wallet::coins)),
@@ -2522,21 +2617,18 @@ impl App {
             if self.shielding { ("balance.public", "balance.private") } else { ("balance.private", "balance.public") };
         let nlz = |units: u64| format!("{} {}", wallet::coins(units), word("unit.nlz"));
         let way = |shielding: bool, name: &'static str| {
-            button(text(word(name)))
-                .style(style::seg(self.shielding == shielding))
-                .padding([7, 18])
-                .on_press(Message::Direction(shielding))
+            settings::way(self.shielding == shielding, word(name).to_owned(), Message::Direction(shielding))
         };
         let (private, public) = self.balances.clone().unwrap_or_default();
         let holds = format!("{} {}", word("move.holds"), if self.shielding { private } else { public });
         let available = self.available().map(|have| format!("{} {}", wallet::coins(have), word("send.available")));
-        let small = |said: String| text(said.to_uppercase()).font(style::MONO).size(11).color(style::DIM);
+        let small = |said: String| text(said.to_uppercase()).font(style::MONO).size(11).color(style::now().dim);
         let side = |drawn: &'static str, name: &'static str| {
-            container(row![icon(drawn, 16.0, style::INK), text(word(name))].spacing(8).align_y(Alignment::Center))
+            container(row![icon(drawn, 16.0, style::now().ink), text(word(name))].spacing(8).align_y(Alignment::Center))
                 .style(style::pill)
                 .padding([8, 14])
         };
-        let unit = || text(word("unit.nlz")).color(style::DIM);
+        let unit = || text(word("unit.nlz")).color(style::now().dim);
         let amount = text_input("0", &self.fields[1].0)
             .on_input(|typed| Message::Typed(1, Secret(typed)))
             .on_submit(Message::Next)
@@ -2553,18 +2645,23 @@ impl App {
                 .align_y(Alignment::Center),
             row![space().width(Length::Fill), all],
         ]
-        .push(self.short().map(|short| text(short).size(13).color(style::WARN)))
+        .push(self.short().map(|short| text(short).size(13).color(style::now().warn)))
         .spacing(12);
         let arriving = if self.fields[1].0.is_empty() { "0" } else { &self.fields[1].0 };
         let to_half = column![
             row![cap("move.to"), space().width(Length::Fill), small(holds)],
-            row![side(arrives, to), space().width(Length::Fill), text(arriving).size(24).color(style::DIM), unit()]
-                .spacing(12)
-                .align_y(Alignment::Center),
+            row![
+                side(arrives, to),
+                space().width(Length::Fill),
+                text(arriving).size(24).color(style::now().dim),
+                unit()
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
         ]
         .spacing(12);
-        let rule = || container(space()).style(style::fill(style::EDGE)).height(1).width(Length::Fill);
-        let down = container(icon("down", 14.0, style::DIM)).style(style::ring).center_x(28).center_y(28);
+        let rule = || container(space()).style(style::fill(style::now().edge)).height(1).width(Length::Fill);
+        let down = container(icon("down", 14.0, style::now().dim)).style(style::ring).center_x(28).center_y(28);
         let pair = column![
             container(from_half).padding(24),
             row![rule(), down, rule()].align_y(Alignment::Center),
@@ -2603,7 +2700,7 @@ impl App {
                 .width(Length::Fill)
                 .on_press_maybe(self.sendable(payment.is_some()).then_some(Message::Next)),
         )
-        .push(refused.map(|refused| text(refused.to_owned()).size(13).color(style::WARN)))
+        .push(refused.map(|refused| text(refused.to_owned()).size(13).color(style::now().warn)))
         .push(payment.is_none().then(|| self.missing().map(|missing| note(word(missing)))).flatten())
         .push(self.move_now_button())
         .spacing(14);
@@ -2639,21 +2736,24 @@ impl App {
                 Shown::Waiting => !entry.mined,
             })
             .map(|(at, entry)| {
-                let lit = if entry.came { style::GREEN } else { style::DIM };
+                let lit = if entry.came { style::now().green } else { style::now().dim };
                 let ring = container(icon(drawn(entry), 18.0, lit)).style(style::ring).center_x(40).center_y(40);
-                let pill =
-                    container(text(stands(entry)).size(12).color(if entry.mined { style::DIM } else { style::INK }))
-                        .style(style::pill)
-                        .padding([2, 10]);
+                let pill = container(text(stands(entry)).size(12).color(if entry.mined {
+                    style::now().dim
+                } else {
+                    style::now().ink
+                }))
+                .style(style::pill)
+                .padding([2, 10]);
                 let line = row![
-                    row![ring, column![text(word(entry.kind)), text(under(entry)).size(13).color(style::DIM)]]
+                    row![ring, column![text(word(entry.kind)), text(under(entry)).size(13).color(style::now().dim)]]
                         .spacing(16)
                         .align_y(Alignment::Center)
                         .width(Length::FillPortion(4)),
                     text(when(entry)).width(Length::FillPortion(2)),
                     container(pill).width(Length::FillPortion(2)),
                     text(self.amount(signed(entry)))
-                        .color(if entry.came { style::GREEN } else { style::INK })
+                        .color(if entry.came { style::now().green } else { style::now().ink })
                         .width(AMOUNT)
                         .align_x(Alignment::End),
                 ]
@@ -2686,8 +2786,8 @@ impl App {
         let opened = picked.and_then(|at| entries.get(at)).map(|entry| {
             container(
                 column![
-                    text(word("activity.detail")).size(16).font(style::BOLD).color(style::HEAD),
-                    text(format!("{} {}", signed(entry), word("unit.nlz"))).size(28).color(style::HEAD),
+                    text(word("activity.detail")).size(16).font(style::BOLD).color(style::now().head),
+                    text(format!("{} {}", signed(entry), word("unit.nlz"))).size(28).color(style::now().head),
                     line("send.kind", word(entry.kind).to_owned()),
                 ]
                 // What went out, the wallet's list does not say from which balance.
@@ -2738,19 +2838,14 @@ impl App {
         format!("{} {far}", word(key))
     }
 
-    /// Home: the private balance and the public one.
+    /// Home: the private balance and the public one, a card each, side by side.
     fn home(&self) -> Element<'_, Message> {
-        // Nothing is known of a wallet that may have been paid before: only one made here opens with its balances.
-        let unread = || ("\u{2026}".to_owned(), "\u{2026}".to_owned());
-        let (private, public) = self.balances.clone().unwrap_or_else(unread);
         let state = match self.chain {
             Chain::Reading(..) if self.balances.is_none() => Some(note(&self.reading("home.reading"))),
             Chain::Unreachable => Some(note(word("home.unreachable"))),
             _ if !self.read() => Some(note(&self.reading("home.stale"))),
             _ => None,
         };
-        // An amount from before the chain is read says so beside itself: a payment may have come since.
-        let so_far = self.balances.is_some() && !self.read();
         // A reward is in no balance until it matures: a miner sees it here from the block that found it.
         let mining = self
             .mining
@@ -2764,30 +2859,6 @@ impl App {
             (Some(mining), Some(older)) => Some(format!("{mining}\n{older}")),
             (mining, older) => mining.or(older),
         };
-        let balance = |label, drawn, amount: String, mining: Option<String>, split: Option<(String, String)>| {
-            let amount = self.amount(amount);
-            // A long amount is drawn smaller, to stay inside its card in the smallest window.
-            let size = match amount.chars().count() {
-                0..=9 => 40,
-                10..=12 => 31,
-                _ => 22,
-            };
-            let shown = column![
-                row![cap(label).width(Length::Fill), icon(drawn, 18.0, style::INK)],
-                row![
-                    icon::mark(30.0),
-                    text(amount).size(size).color(style::HEAD),
-                    text(word("unit.nlz")).size(20).color(style::DIM),
-                ]
-                .push(so_far.then(|| text(word("home.so_far")).size(13).color(style::HEAD)))
-                .spacing(12)
-                .align_y(Alignment::Center),
-            ];
-            let mining = mining.map(|mining| text(mining).size(13).color(style::HEAD));
-            let split =
-                split.map(|(ready, moving)| column![line("home.ready", ready), line("home.moving", moving)].spacing(8));
-            container(shown.push(split).push(mining).spacing(20)).style(style::card).padding(24).width(Length::Fill)
-        };
         // Coins still moving with a time to be ready by: what a payment can spend now, and what is still moving.
         let split = self.later.as_ref().map(|(ready, still, seconds)| {
             let nlz = |amount: &str| format!("{} {}", self.amount(amount.to_owned()), word("unit.nlz"));
@@ -2799,12 +2870,23 @@ impl App {
             };
             (nlz(ready), moving)
         });
+        // What the private balance holds that a payment cannot spend yet, under its card.
+        let split =
+            split.map(|(ready, moving)| column![line("home.ready", ready), line("home.moving", moving)].spacing(8));
+        let mining = mining.map(|mining| text(mining).size(13).color(style::now().head));
+        let under = (split.is_some() || mining.is_some()).then(|| {
+            container(column![].push(split).push(mining).spacing(12))
+                .style(style::card)
+                .padding([16, 22])
+                .width(Length::Fill)
+        });
         let both = row![
-            balance("home.private", "shield", private, mining, split),
-            balance("home.public", "globe", public, None, None),
+            column![self.card(0, true)].push(under).spacing(12).width(Length::Fill),
+            column![self.card(1, true)].width(Length::Fill),
         ];
         let tile = |screen: Screen, name: &'static str, drawn: &'static str| {
-            let shown = row![icon(drawn, 20.0, style::GREEN), text(word(name))].spacing(12).align_y(Alignment::Center);
+            let shown =
+                row![icon(drawn, 20.0, style::now().green), text(word(name))].spacing(12).align_y(Alignment::Center);
             button(container(shown).center_x(Length::Fill).center_y(Length::Fill))
                 .style(style::tile)
                 .width(Length::Fill)
@@ -2817,13 +2899,16 @@ impl App {
             tile(Screen::Move, "nav.move", "swap"),
         ];
         let recent = self.lines().next().is_some().then(|| {
-            let all =
-                row![text(word("home.all")), icon("right", 18.0, style::INK)].spacing(8).align_y(Alignment::Center);
+            let all = row![text(word("home.all")), icon("right", 18.0, style::now().ink)]
+                .spacing(8)
+                .align_y(Alignment::Center);
             let all = button(all).style(style::plain).padding([9, 18]).on_press(Message::Go(Screen::Activity));
-            let above =
-                row![text(word("home.recent")).size(16).font(style::BOLD).color(style::HEAD).width(Length::Fill), all]
-                    .align_y(Alignment::Center);
-            let rule = || container(space()).width(Length::Fill).height(1).style(style::fill(style::LINE)).into();
+            let above = row![
+                text(word("home.recent")).size(16).font(style::BOLD).color(style::now().head).width(Length::Fill),
+                all
+            ]
+            .align_y(Alignment::Center);
+            let rule = || container(space()).width(Length::Fill).height(1).style(style::fill(style::now().line)).into();
             let lines = self.lines().take(4).map(|entry| self.listing(entry));
             let lines: Vec<Element<'_, Message>> = lines.flat_map(|line| [rule(), line]).skip(1).collect();
             column![above, Column::with_children(lines)].spacing(4)
@@ -2839,7 +2924,7 @@ impl App {
     /// A payment as a line of a list: its kind's icon in a ring, what it was with its memo and block, and its amount
     /// over its state.
     fn listing(&self, entry: &wallet::Entry) -> Element<'_, Message> {
-        let lit = if entry.came { style::GREEN } else { style::DIM };
+        let lit = if entry.came { style::now().green } else { style::now().dim };
         let ring = container(icon(drawn(entry), 18.0, lit)).style(style::ring).center_x(40).center_y(40);
         let block = entry.block.map(|block| format!("{} {}", word("activity.block"), grouped(block)));
         let under: Vec<String> =
@@ -2847,11 +2932,11 @@ impl App {
         let signed = format!("{}{}", if entry.came { "+" } else { "\u{2212}" }, wallet::coins(entry.amount));
         row![
             ring,
-            column![text(word(entry.kind)), text(under.join(" \u{b7} ")).size(13).color(style::DIM)]
+            column![text(word(entry.kind)), text(under.join(" \u{b7} ")).size(13).color(style::now().dim)]
                 .width(Length::Fill),
             column![
-                text(self.amount(signed)).color(if entry.came { style::GREEN } else { style::INK }),
-                text(stands(entry)).size(13).color(if entry.mined { style::DIM } else { style::INK }),
+                text(self.amount(signed)).color(if entry.came { style::now().green } else { style::now().ink }),
+                text(stands(entry)).size(13).color(if entry.mined { style::now().dim } else { style::now().ink }),
             ]
             .align_x(Alignment::End),
         ]
@@ -2892,11 +2977,11 @@ impl App {
             None => (address.clone(), title),
         };
         let copy = if asked.is_some() { "receive.request.copy" } else { "receive.copy" };
-        let copy = button(row![icon("copy", 16.0, style::BG), text(word(copy))].spacing(10))
+        let copy = button(row![icon("copy", 16.0, style::now().on_green), text(word(copy))].spacing(10))
             .style(style::act)
             .padding([12, 22])
             .on_press(Message::Copy(copied));
-        let new = button(row![icon("plus", 16.0, style::INK), text(word("receive.new")).size(14)].spacing(8))
+        let new = button(row![icon("plus", 16.0, style::now().ink), text(word("receive.new")).size(14)].spacing(8))
             .style(style::inside)
             .padding([8, 16])
             .on_press(Message::NewAddress);
@@ -2910,7 +2995,7 @@ impl App {
             _ => None,
         };
         let whole = (self.asked == Asked::Private { full: true }).then(|| {
-            text(address.clone()).font(style::MONO).size(12).color(style::MUTED).wrapping(text::Wrapping::Glyph)
+            text(address.clone()).font(style::MONO).size(12).color(style::now().muted).wrapping(text::Wrapping::Glyph)
         });
         let shown = column![]
             .push(code)
@@ -2932,9 +3017,9 @@ impl App {
                 .on_input(move |typed| Message::Typed(at, Secret(typed)))
                 .style(style::bare)
                 .padding([8, 0]);
-            let end = end.map(|end| text(word(end)).font(style::MONO).size(12).color(style::DIM));
+            let end = end.map(|end| text(word(end)).font(style::MONO).size(12).color(style::now().dim));
             container(row![typed].push(end).spacing(12).align_y(Alignment::Center))
-                .style(style::block(style::FIELD, 12.0))
+                .style(style::block(style::now().field, 12.0))
                 .padding([4, 14])
         };
         let ask = column![cap("receive.ask"), field(0, "receive.ask.amount", Some("unit.nlz"))]
@@ -3089,7 +3174,7 @@ fn told(relays: wallet::Relays) -> String {
 
 /// A label: small capitals in the mono font, quiet.
 fn cap<'a>(name: &'static str) -> iced::widget::Text<'a> {
-    text(word(name).to_uppercase()).font(style::MONO).size(11).color(style::DIM)
+    text(word(name).to_uppercase()).font(style::MONO).size(11).color(style::now().dim)
 }
 
 /// A count with its thousands apart, `48,112`.
@@ -3113,17 +3198,28 @@ fn short(address: &str) -> String {
 fn mark<'a>() -> Element<'a, Message> {
     // The mono face at its one weight: Windows' is a variable font, of which only the regular is found.
     let name = move |part: &'static str| text(word(part)).font(style::MONO).size(19);
-    row![icon::mark(22.0), space().width(9), name("mark.null").color(style::INK), name("mark.0z").color(style::GREEN)]
-        .align_y(Alignment::Center)
-        .into()
+    row![
+        icon::mark(22.0),
+        space().width(9),
+        name("mark.null").color(style::now().ink),
+        name("mark.0z").color(style::now().green)
+    ]
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// A choice card on the first screen: its title and what it means, white-edged when chosen.
 fn choice<'a>(chosen: bool, new: bool, title: &'static str, line: &'static str) -> Element<'a, Message> {
-    let shown =
-        column![text(word(title)).font(style::BOLD).color(style::HEAD), text(word(line)).size(14).color(style::MUTED)];
+    let shown = column![
+        text(word(title)).font(style::BOLD).color(style::now().head),
+        text(word(line)).size(14).color(style::now().muted)
+    ];
     // A thin ring, with the accent's dot in it for the way chosen.
-    let dot = container(space()).width(8).height(8).style(style::fill(if chosen { style::GREEN } else { style::CARD }));
+    let dot = container(space()).width(8).height(8).style(style::fill(if chosen {
+        style::now().green
+    } else {
+        style::now().card
+    }));
     let ring = container(dot).style(style::radio(chosen)).center_x(18).center_y(18);
     button(row![ring, shown.spacing(2)].spacing(14).align_y(Alignment::Center))
         .style(style::choice(chosen))
@@ -3136,7 +3232,7 @@ fn choice<'a>(chosen: bool, new: bool, title: &'static str, line: &'static str) 
 /// A labelled field, hidden as typed if `secret`, whose Enter goes on.
 fn entry<'a>(label: &str, at: usize, value: &Secret, secret: bool) -> Element<'a, Message> {
     column![
-        text(label.to_uppercase()).font(style::MONO).size(11).color(style::DIM),
+        text(label.to_uppercase()).font(style::MONO).size(11).color(style::now().dim),
         text_input("", &value.0)
             .secure(secret)
             .on_input(move |typed| Message::Typed(at, Secret(typed)))
@@ -3155,14 +3251,16 @@ fn known(word: &str) -> bool {
 
 /// A ? that shows the entry `key` while the pointer is on it: what a screen need not say to everyone.
 fn asked<'a>(key: &'static str) -> Element<'a, Message> {
-    let told =
-        container(text(word(key)).size(13).color(style::INK)).style(style::dialog).padding([10, 14]).max_width(320);
-    iced::widget::tooltip(icon("help", 16.0, style::DIM), told, iced::widget::tooltip::Position::Bottom).into()
+    let told = container(text(word(key)).size(13).color(style::now().ink))
+        .style(style::dialog)
+        .padding([10, 14])
+        .max_width(320);
+    iced::widget::tooltip(icon("help", 16.0, style::now().dim), told, iced::widget::tooltip::Position::Bottom).into()
 }
 
 /// A quiet sentence under a screen's fields.
 fn note<'a>(said: &str) -> Element<'a, Message> {
-    text(said.to_owned()).size(13).color(style::MUTED).into()
+    text(said.to_owned()).size(13).color(style::now().muted).into()
 }
 
 impl Drop for App {
@@ -3206,7 +3304,8 @@ mod tests {
             mining: (screen == Screen::Home).then(|| ("22.5".to_owned(), 806)),
             older: None,
             fresh: (true, true),
-            later: matches!(screen, Screen::Home | Screen::Move).then(|| ("420.175".to_owned(), "22.05".to_owned(), 3_000)),
+            later: matches!(screen, Screen::Home | Screen::Move)
+                .then(|| ("420.175".to_owned(), "22.05".to_owned(), 3_000)),
             own: Some("null0z1q8f3kz7w0x5p2m9t4r6c1v8n3j5h7d2s0a4e6g9u1y3k5b7l".to_owned()),
             addresses: Some((
                 "nlzt0s5b89ef2971143eb0b453cd11abe0e5f37cbfae6fa1ba2e6e85d8".to_owned(),
@@ -3244,6 +3343,10 @@ mod tests {
             tray: None,
             asking: false,
             kept: settings::Kept { threads: 4, fast: false, public: false, idle: 10 },
+            look: look::Look::default(),
+            editing: None,
+            another: (false, false),
+            asides: Vec::new(),
             watched: false,
             topic: help::topic(screen),
             before: None,
@@ -3262,22 +3365,23 @@ mod tests {
             arriving: Vec::new(),
             at: 0,
             sent: (String::new(), None),
-            activity: (
-                wallet::entries(
-                    &rpc::parse(
-                        r#"{"items":[
-                        {"kind":"received","amount":31000000000,"fee":0,"height":12,"memo":"Rent, December","state":"mined"},
-                        {"kind":"sent","amount":250000000,"fee":1000,"height":null,"memo":"","state":"waiting","to":"9f2c"},
-                        {"kind":"mined","amount":2500000000,"fee":0,"height":4,"memo":"","state":"waiting","ripens_at":24},
-                        {"kind":"sent","amount":12000000000,"fee":1000,"height":31,"memo":"Thank you for the bikes","state":"mined","to":"9f2c"}]}"#,
-                    )
-                    .expect("JSON"),
-                    "tnlz1home",
-                ),
-                Shown::All,
-                Some(3),
-            ),
+            activity: (listed(), Shown::All, Some(3)),
         }
+    }
+
+    /// Activity's lines as a wallet's service lists them: a payment in, one waiting, a block mined, a payment out.
+    fn listed() -> Vec<wallet::Entry> {
+        wallet::entries(
+            &rpc::parse(
+                r#"{"items":[
+                {"kind":"received","amount":31000000000,"fee":0,"height":12,"memo":"Rent, December","state":"mined"},
+                {"kind":"sent","amount":250000000,"fee":1000,"height":null,"memo":"","state":"waiting","to":"9f2c"},
+                {"kind":"mined","amount":2500000000,"fee":0,"height":4,"memo":"","state":"waiting","ripens_at":24},
+                {"kind":"sent","amount":12000000000,"fee":1000,"height":31,"memo":"Thank you for the bikes","state":"mined","to":"9f2c"}]}"#,
+            )
+            .expect("JSON"),
+            "tnlz1home",
+        )
     }
 
     /// The app on `screen` over the live folder `NULL0Z_LIVE`, opened with `NULL0Z_PASS` by the wallet's service
@@ -3394,6 +3498,19 @@ mod tests {
         assert!(app.relay.asking.is_none() && app.error.is_none() && app.stopping.is_none());
         assert!(node::relays(&app.folder).is_none());
         std::fs::remove_dir_all(&app.folder).expect("removed");
+    }
+
+    /// No relay is turned on while a reach check holds its port; once the check ends, it can be.
+    #[test]
+    fn a_relay_waits_for_a_reach_check_to_end() {
+        let mut app = on(Screen::Relay);
+        (app.relay, app.node.0) = (relay::tests::drawn("relay-turning-on"), Some(ended()));
+        app.balances = Some(("1442.225".to_owned(), "150".to_owned()));
+        assert!(app.turns_on());
+        app.relay.checking.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(!app.turns_on());
+        app.relay.checking.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(app.turns_on());
     }
 
     /// A folder holding a kept passphrase, as a test network's build writes it.
@@ -3871,6 +3988,20 @@ mod tests {
         assert_eq!(app.fields[1].0, "40");
     }
 
+    /// Another wallet is asked for from Settings, the wallet open: the lock neither offers nor opens it.
+    #[test]
+    fn the_lock_sets_no_wallet_aside() {
+        let mut app = on(Screen::Locked);
+        app.calls.push("aside".to_owned());
+        assert!(iced_test::simulator(app.view()).find(word("other.title")).is_err());
+        // A wallet locked keeps its service, so the lock is told by the screen.
+        let _ = app.update(Message::Another(true));
+        assert!(!app.another.0);
+        app.screen = Screen::Settings;
+        let _ = app.update(Message::Another(true));
+        assert!(app.another.0);
+    }
+
     #[test]
     fn words_checked_after_going_back_open_nothing() {
         let mut app = on(Screen::Locked);
@@ -3966,6 +4097,10 @@ mod tests {
         if name == "settings-changing" {
             app.changing = (true, false);
         }
+        if name == "home-card" {
+            // A pale card with the small mark, and a plain one, the second's dialog open.
+            (app.look.cards, app.editing) = ([(1, 1), (9, 0)], Some(1));
+        }
         if name == "receive-asked" {
             let request = "nlz:t1q9x0example?amount=12.5".to_owned();
             (app.asked, app.fields[0]) = (Asked::Public, Secret("12.5".to_owned()));
@@ -3996,6 +4131,14 @@ mod tests {
             (app.chain, app.fresh) = (Chain::Reading(Some(1_650), Some(2_760)), (false, false));
             app.activity.0.clear();
         }
+        if name.ends_with("-another") {
+            app.another.0 = true;
+            app.calls.push("aside".to_owned());
+        }
+        if name == "setup-asides" {
+            app.asides =
+                vec![("aside-1797580800".to_owned(), 1_797_580_800), ("aside-1795000000".to_owned(), 1_795_000_000)];
+        }
         if name.ends_with("-renewing") {
             (app.moves, app.older) = ((2, true), Some("22.05".to_owned()));
         }
@@ -4021,6 +4164,10 @@ mod tests {
             (Screen::Home, "home-new"),
             (Screen::Home, "home-stale"),
             (Screen::Home, "home-arriving"),
+            (Screen::Home, "home-card"),
+            (Screen::Settings, "settings-another"),
+            (Screen::Locked, "locked-another"),
+            (Screen::Setup, "setup-asides"),
             (Screen::Sent, "sent-arriving"),
             (Screen::Receive, "receive-arriving"),
             (Screen::Activity, "activity-arriving"),
@@ -4079,5 +4226,26 @@ mod tests {
             let snapshot = drawn.snapshot(&style::theme()).expect("a snapshot");
             assert!(snapshot.matches_image(folder.join(format!("{name}-small"))).expect("written"));
         }
+        // And some of them in the light theme.
+        style::set(true);
+        for (screen, name) in [
+            (Screen::Locked, "locked"),
+            (Screen::Home, "home"),
+            (Screen::Home, "home-card"),
+            (Screen::Receive, "receive-asked"),
+            (Screen::Send, "send"),
+            (Screen::Activity, "activity"),
+            (Screen::Settings, "settings"),
+            (Screen::Settings, "settings-changing"),
+            (Screen::Settings, "settings-another"),
+            (Screen::Setup, "setup-asides"),
+        ] {
+            let mut app = posed(screen, name);
+            app.look.dark = false;
+            let mut drawn = iced_test::Simulator::with_size(settings(), (1040.0, 664.0), app.view());
+            let snapshot = drawn.snapshot(&style::theme()).expect("a snapshot");
+            assert!(snapshot.matches_image(folder.join(format!("{name}-light"))).expect("written"));
+        }
+        style::set(false);
     }
 }

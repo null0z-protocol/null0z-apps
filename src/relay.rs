@@ -6,6 +6,9 @@ use crate::settings::rule;
 use crate::{App, Chain, Message, Secret, cap, icon, line, node, note, off, soon, style, wallet, word, words::said};
 use iced::widget::{button, checkbox, column, container, row, space, text, text_input, toggler};
 use iced::{Alignment, Element, Length, Task};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The seconds a block of the public test network takes, which a bond's end is dated by.
@@ -37,6 +40,9 @@ pub struct Relay {
     pub details: bool,
     /// A bond posted or ended is under way.
     pub busy: bool,
+    /// Reach checks under way. Each holds the node's port open to every network while this computer is no relay, so
+    /// a relay turned on meanwhile would find its port taken.
+    pub checking: Arc<AtomicUsize>,
     /// An address of this wallet's free to own a bond, which a relay on another machine signs its word for.
     pub owner: Option<String>,
 }
@@ -74,7 +80,7 @@ fn said_of(refusal: wallet::Refusal) -> String {
 }
 
 /// The date `seconds` after 1 January 1970, as "13 June 2027".
-fn date(seconds: u64) -> String {
+pub fn date(seconds: u64) -> String {
     // Days since 1 March of the year 0, in eras of 400 years: a year from March ends with the day a leap year adds.
     let days = seconds / 86_400 + 719_468;
     let (era, day) = (days / 146_097, days % 146_097);
@@ -162,11 +168,27 @@ impl App {
         Task::perform(owner, |owner| owner.map_or_else(Message::RelayFailed, Message::Owner))
     }
 
-    /// Whether others reach this computer's node, asked of nodes on the internet: only while one runs.
+    /// Whether others reach this computer's node, asked of nodes on the internet: only while one runs, and not
+    /// while a bond is posted, when the node is about to start again as a relay at that port.
     pub fn reach(&self) -> Task<Message> {
-        let Some(service) = self.service.clone().filter(|_| self.runs()) else { return Task::none() };
-        let port = self.port();
-        let reached = off(move || wallet::reach(&service, port).map_err(|refusal| refusal.code));
+        let Some(service) = self.service.clone().filter(|_| self.runs() && !self.relay.busy) else {
+            return Task::none();
+        };
+        let (port, relaying, checking) = (self.port(), self.relaying(), Arc::clone(&self.relay.checking));
+        checking.fetch_add(1, Ordering::Relaxed);
+        let reached = off(move || {
+            // An unlisted node takes connections on this computer alone, so for the check the port is opened to
+            // every network, as a relay's is. A relay's node holds it itself and answers, so what passes is the
+            // node let through this computer's firewall, not this program.
+            let opened = if relaying { None } else { open(port) };
+            let reached = wallet::reach(&service, port).map_err(|refusal| refusal.code);
+            if let Some((done, accepting)) = opened {
+                done.store(true, Ordering::Relaxed);
+                let _ = accepting.join();
+            }
+            checking.fetch_sub(1, Ordering::Relaxed);
+            reached
+        });
         Task::perform(reached, Message::Reached)
     }
 
@@ -184,6 +206,9 @@ impl App {
                 else {
                     return Task::none();
                 };
+                if !self.turns_on() {
+                    return Task::none();
+                }
                 let amount = seen.in_force;
                 Box::new(move || {
                     let owner = wallet::owner(&service).map_err(said_of)?;
@@ -251,6 +276,11 @@ impl App {
         [funds, self.runs(), self.relay.place().is_some()]
     }
 
+    /// Whether this computer's relay can be turned on now: it has all it needs, and no reach check holds its port.
+    pub fn turns_on(&self) -> bool {
+        self.ready_for() == [true; 3] && self.relay.checking.load(Ordering::Relaxed) == 0
+    }
+
     /// Its state in a line, under the title, and whether it warns.
     fn relay_state(&self) -> (String, bool) {
         let seen = self.relay.seen.as_ref();
@@ -271,17 +301,19 @@ impl App {
     /// bonds of other relays.
     pub fn relay(&self) -> Element<'_, Message> {
         let on = self.relaying();
-        let ready = self.ready_for() == [true; 3];
+        let ready = self.turns_on();
         let off = self.relay.name.clone().map(Ask::Off);
         let asks = !self.relay.busy && if on { off.is_some() } else { ready };
         let turned = move |turned: bool| Message::RelayAsk(if turned { Some(Ask::On) } else { off.clone() });
         let switch = toggler(on).size(22).style(style::switch).on_toggle_maybe(asks.then_some(turned));
         let (state, warned) = self.relay_state();
-        let state = text(state).size(13).color(if warned { style::WARN } else { style::MUTED });
+        let state = text(state).size(13).color(if warned { style::now().warn } else { style::now().muted });
         let title = text(word(if on { "relay.is_on" } else { "relay.is_off" }));
         let about = column![
             row![
-                column![title.size(17).font(style::BOLD).color(style::HEAD), state].spacing(4).width(Length::Fill),
+                column![title.size(17).font(style::BOLD).color(style::now().head), state]
+                    .spacing(4)
+                    .width(Length::Fill),
                 switch
             ]
             .spacing(24)
@@ -302,19 +334,22 @@ impl App {
     /// What being a relay means: the bond, the pay, and a computer that stays on.
     fn relay_points(&self) -> Element<'_, Message> {
         let point = |drawn: &'static str, title: String, line: &'static str| {
-            let ground = container(icon(drawn, 18.0, style::MUTED))
-                .style(style::block(style::FIELD, 12.0))
+            let ground = container(icon(drawn, 18.0, style::now().muted))
+                .style(style::block(style::now().field, 12.0))
                 .center_x(40)
                 .center_y(40);
-            row![ground, column![text(title).color(style::HEAD), note(word(line))].spacing(2)]
+            row![ground, column![text(title).color(style::now().head), note(word(line))].spacing(2)]
                 .spacing(16)
                 .align_y(Alignment::Center)
         };
         // Once posted, the bond it has; until then the one it would post.
         let bond = self.relay.seen.as_ref().filter(|seen| seen.bond > 0).map(|seen| self.nlz(seen.bond));
-        let bond = bond.unwrap_or_else(|| self.asked_bond().0);
+        let bond = bond.or_else(|| self.relay.seen.as_ref().map(|seen| self.nlz(seen.in_force)));
+        // Until the wallet has said the bond, the line names no amount.
+        let locks =
+            bond.map_or_else(|| word("relay.bond.some").to_owned(), |bond| said("relay.bond", &[("bond", &bond)]));
         column![
-            point("lock", said("relay.bond", &[("bond", &bond)]), "relay.held"),
+            point("lock", locks, "relay.held"),
             point("pick", word("relay.pay").to_owned(), "relay.pay.text"),
             point("power", word("relay.on_line").to_owned(), "relay.on_line.text"),
         ]
@@ -326,7 +361,7 @@ impl App {
     fn relay_ready(&self) -> Element<'_, Message> {
         let [funds, runs, reached] = self.ready_for();
         let need = |met: bool, name: &'static str| {
-            let (drawn, colour) = if met { ("check", style::GREEN) } else { ("x", style::WARN) };
+            let (drawn, colour) = if met { ("check", style::now().green) } else { ("x", style::now().warn) };
             row![icon(drawn, 18.0, colour), text(word(name))].spacing(12).align_y(Alignment::Center)
         };
         let advice = match &self.relay.reach {
@@ -354,7 +389,7 @@ impl App {
     /// What the relay holds: its bond, and under Details until when, its place, its next pay and its checks.
     fn relay_holds(&self) -> Element<'_, Message> {
         let Some(seen) = &self.relay.seen else { return note(word("relay.reading")) };
-        let all = text(self.nlz(seen.bond)).size(28).color(style::HEAD);
+        let all = text(self.nlz(seen.bond)).size(28).color(style::now().head);
         let shown = self.relay.details;
         let more = button(text(word(if shown { "relay.details.hide" } else { "relay.details" })).size(13))
             .style(style::inside)
@@ -382,7 +417,7 @@ impl App {
             .style(style::inside)
             .padding([8, 14])
             .on_press_maybe((funds && !self.relay.busy).then_some(Message::RelayAsk(Some(Ask::Elsewhere))));
-        let about = column![text(word("relay.elsewhere")).color(style::HEAD), note(word("relay.elsewhere.text"))];
+        let about = column![text(word("relay.elsewhere")).color(style::now().head), note(word("relay.elsewhere.text"))];
         row![about.spacing(2).width(Length::Fill), go].spacing(12).align_y(Alignment::Center).into()
     }
 
@@ -403,7 +438,7 @@ impl App {
                 .padding([8, 14])
                 .on_press_maybe(ends.then(|| Message::RelayAsk(Some(Ask::Off(bond.name.clone())))));
             let name = bond.name.get(..12).unwrap_or(&bond.name);
-            let about = column![text(self.nlz(bond.holds)).color(style::HEAD)]
+            let about = column![text(self.nlz(bond.holds)).color(style::now().head)]
                 .push(note(&format!("{name}\u{2026} \u{b7} {comes}")))
                 .spacing(2)
                 .width(Length::Fill);
@@ -414,7 +449,7 @@ impl App {
 
     /// The dialog a relay's switch or a bond's End opens: what turning on locks and shows, or what ending does.
     pub fn relay_asking(&self, ask: &Ask) -> Element<'_, Message> {
-        let close = button(icon("x", 18.0, style::INK))
+        let close = button(icon("x", 18.0, style::now().ink))
             .style(style::inside)
             .width(40)
             .height(40)
@@ -427,12 +462,12 @@ impl App {
             Ask::Off(_) => ["relay.mine.title", "relay.end.no", "relay.mine.yes"],
             Ask::Elsewhere => ["relay.elsewhere.title", "run.ask.no", "relay.elsewhere.yes"],
         };
-        let title = text(word(title)).size(20).font(style::BOLD).color(style::HEAD).width(Length::Fill);
+        let title = text(word(title)).size(20).font(style::BOLD).color(style::now().head).width(Length::Fill);
         let no = button(text(word(no))).style(style::tall).padding([14, 22]).on_press(Message::RelayAsk(None));
         let (bond, _) = self.asked_bond();
         let allowed = !self.relay.busy
             && match ask {
-                Ask::On => self.relay.agreed,
+                Ask::On => self.relay.agreed && self.turns_on(),
                 Ask::Elsewhere => !self.fields[4].0.trim().is_empty(),
                 Ask::Off(_) => true,
             };
@@ -446,7 +481,7 @@ impl App {
             Ask::Elsewhere => self.relay_elsewhere(),
         };
         let dialog = column![row![title, close].align_y(Alignment::Center), asks]
-            .push(self.error.clone().map(|error| text(error).color(style::WARN)))
+            .push(self.error.clone().map(|error| text(error).color(style::now().warn)))
             .push(row![space().width(Length::Fill), no, yes].spacing(12))
             .spacing(20);
         container(dialog).style(style::dialog).padding(28).max_width(544).into()
@@ -485,7 +520,7 @@ impl App {
             .padding([6, 12])
             .on_press_maybe(command.map(Message::Copy));
         let run = container(row![shown.width(Length::Fill).wrapping(text::Wrapping::Glyph), copy].spacing(12))
-            .style(style::block(style::FIELD, 12.0))
+            .style(style::block(style::now().field, 12.0))
             .padding([10, 14]);
         let pasted = text_input("", &self.fields[4].0)
             .on_input(|typed| Message::Typed(4, Secret(typed)))
@@ -517,6 +552,23 @@ impl App {
             .spacing(16)
             .into()
     }
+}
+
+/// The port opened to every network until the flag is set, each connection taken and closed: what a node on the
+/// internet tries when asked whether it reaches this computer. `None` where the port cannot be opened so.
+fn open(port: u16) -> Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)> {
+    let listener = TcpListener::bind(("0.0.0.0", port)).ok()?;
+    listener.set_nonblocking(true).ok()?;
+    let done = Arc::new(AtomicBool::new(false));
+    let until = Arc::clone(&done);
+    let accepting = std::thread::spawn(move || {
+        while !until.load(Ordering::Relaxed) {
+            if listener.accept().is_err() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    });
+    Some((done, accepting))
 }
 
 #[cfg(test)]
@@ -590,5 +642,15 @@ pub mod tests {
         for (day, named) in days.into_iter().chain([(20_802, "15 December 2026"), (20_982, "13 June 2027")]) {
             assert_eq!(date(day * 86_400 + 86_399), named);
         }
+    }
+
+    #[test]
+    fn a_port_opened_for_the_check_takes_a_connection_and_closes() {
+        let port = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap().local_addr().unwrap().port();
+        let (done, accepting) = super::open(port).unwrap();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        accepting.join().unwrap();
+        assert!(std::net::TcpListener::bind(("0.0.0.0", port)).is_ok());
     }
 }

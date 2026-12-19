@@ -22,6 +22,8 @@ activity.state.waiting: Waiting
 app.title: Null0z
 balance.private: Private
 balance.public: Public
+card.colour: Colour
+card.style: Card style
 date.months: January February March April May June July August September October November December
 error.beside: {name} is missing from the app's folder. Unpack the whole zip into one folder and open Null0z from there.
 error.ended.paying: The wallet stopped while paying. Type your passphrase to open it. Look in Activity before you send the payment again.
@@ -248,6 +250,12 @@ node.stop: Stop the node
 node.stopping: Stopping…
 node.taken: Port {port} and the fifteen after it are taken.
 node.up: Up to date
+other.back: Open the wallet that was here
+other.cancel: Cancel
+other.failed: The wallet could not be set aside.
+other.lead: This wallet stays on this computer, sealed and set aside. Its passphrase opens it here again.
+other.relay: This wallet runs a relay. End its bond first.
+other.title: Use another wallet
 receive.ask.amount: 0.0000
 receive.ask.memo: What it is for
 receive.ask: Ask for an amount
@@ -261,23 +269,24 @@ receive.request.copy: Copy request
 receive.request: Payment request
 relay.amount: Your relay's bond
 relay.ask.from: Taken from
-relay.ask.lock: Locked now
+relay.ask.lock: Bond
 relay.ask.seen: Everyone can see this computer's internet address, {place}, beside its bond. At home, that is your home's address.
 relay.ask.title: Turn the relay on?
 relay.ask.yes: Lock {bond} and turn on
-relay.bond: A bond of {bond} is locked
+relay.bond.some: Running a relay locks some NLZ
+relay.bond: Running a relay locks {bond}
 relay.checks.of: {n} of {all}
 relay.checks: Checks passed
 relay.details.hide: Hide details
 relay.details: Details
 relay.elsewhere.copy: Copy
-relay.elsewhere.go: Bond it
-relay.elsewhere.run: On that machine, run
-relay.elsewhere.text: A server's, say. This wallet posts its bond.
-relay.elsewhere.title: Bond a relay on another machine
-relay.elsewhere.word: The word it printed
+relay.elsewhere.go: Pay its bond
+relay.elsewhere.run: 1. On the relay's computer, run this
+relay.elsewhere.text: If your relay runs on a server, pay its bond from this wallet.
+relay.elsewhere.title: Pay the bond of a relay on another computer
+relay.elsewhere.word: 2. Paste the code it shows
 relay.elsewhere.yes: Lock {bond}
-relay.elsewhere: A relay on another machine
+relay.elsewhere: A relay on another computer
 relay.end.bond: Comes back {date}
 relay.end.no: Keep it on
 relay.end.pay.value: Stops now
@@ -285,9 +294,9 @@ relay.end.pay: Pay
 relay.end.title: Turn the relay off?
 relay.end.yes: Turn the relay off
 relay.from_now: about {wait} from now
-relay.held: The bond stays locked until its date, whether the relay is on or off. It comes back to your private balance after that.
-relay.is_off.text: A relay passes on other people's private traffic. It cannot read it.
-relay.is_off: This computer is not a relay
+relay.held: This is the bond. It stays locked until its date, then returns to your private balance. Turning the relay off does not unlock it sooner.
+relay.is_off.text: A relay passes other people's private payments along and is paid for it. It cannot read them.
+relay.is_off: Run a relay on this computer
 relay.is_on: This computer is a relay
 relay.locked: Locked
 relay.mine.back: comes back {date}
@@ -295,24 +304,24 @@ relay.mine.end: End
 relay.mine.renews: renews {date}
 relay.mine.title: End this bond?
 relay.mine.yes: End the bond
-relay.mine: Your other relays' bonds
+relay.mine: Bonds this wallet pays for other relays
 relay.next_pay: Next pay
 relay.off.locked: Off. The bond comes back on {date}.
 relay.on: On
 relay.on_line.text: A relay that is often off earns nothing.
-relay.on_line: This computer must stay on
-relay.pay.text: Each period, for the checks it passes.
-relay.pay: Relays are paid from the block reward
+relay.on_line: This computer has to stay on
+relay.pay.text: The pay comes from the block reward, each period, for the checks the relay passes.
+relay.pay: A relay is paid in NLZ
 relay.place: Reached at
 relay.reading: Reading the chain
 relay.ready.again: Check again
-relay.ready.balance: Enough NLZ in the private balance for the bond
+relay.ready.balance: Enough NLZ in your private balance for the bond
 relay.ready.checking: Asking the network whether it can reach this computer.
 relay.ready.forward: Forward TCP port {port} on your router to this computer.
-relay.ready.node: The node is running
+relay.ready.node: This computer's node is running
 relay.ready.nodes: The network's nodes cannot check this yet.
-relay.ready.reach: Others can reach this computer
-relay.ready: Ready
+relay.ready.reach: Other computers can reach this one
+relay.ready: Needed to turn it on
 relay.unreached: Others cannot reach this computer. It earns nothing until they can.
 relay.until: Until
 relay.waiting: Waiting for the next block
@@ -365,10 +374,16 @@ sent.again: Move again
 sent.another: Send another
 sent.lead: It will be in one of the next blocks. You can close the app.
 sent.title: Sent
+settings.card.private: Private card
+settings.card.public: Public card
 settings.computer: This computer
+settings.dark: Dark mode
 settings.data.open: Open folder
 settings.data: Data folder
+settings.light: Light mode
+settings.lock.now: Lock now
 settings.lock: Lock when idle
+settings.look: Appearance
 settings.min: {n} min
 settings.network.test: Test
 settings.network: Network
@@ -383,14 +398,16 @@ settings.run.stopping: Stopping. The node saves the chain first.
 settings.run: Run a node
 settings.wallet: Wallet
 state.block: Block
-state.catching_up: Catching up
+state.catching_up: Wallet catching up
 state.network.test: Test network
-state.peers.one: 1 peer
-state.peers: {n} peers
+state.node.behind: Your node: block {height} of {all}
+state.node.peer: Your node: 1 peer
+state.node.peers: Your node: {n} peers
+state.node.starting: Your node: starting
 state.reading: Reading your balances
 state.relays: Through relays
 state.unreachable: No connection
-state.up_to_date: Up to date
+state.up_to_date: Wallet up to date
 tray.open: Open
 tray.quit: Quit
 unit.nlz: NLZ

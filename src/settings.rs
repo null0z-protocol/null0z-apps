@@ -1,9 +1,10 @@
 //! Settings: the choices kept in the app's folder as the files `start` and the node read (`threads`, `fast`,
-//! `rewards`) and the app's own (`idle`), and the screen that shows the folder and how long the wallet stays open.
+//! `rewards`) and the app's own (`idle`), and the screen that shows them, the app's look, the folder and how long
+//! the wallet stays open.
 
 use crate::{App, Message, cap, icon, note, style, word, words::said};
-use iced::widget::{button, column, container, row, space, text, toggler};
-use iced::{Alignment, Element, Length};
+use iced::widget::{Row, button, column, container, row, space, text, toggler};
+use iced::{Alignment, Color, Element, Length};
 use std::fs;
 use std::path::Path;
 
@@ -80,11 +81,30 @@ fn part<'a>(chosen: bool, name: String, pressed: Message) -> Element<'a, Message
 
 /// A rule across a card.
 pub fn rule<'a>() -> Element<'a, Message> {
-    container(space()).width(Length::Fill).height(1).style(style::block(style::LINE, 0.0)).into()
+    container(space()).width(Length::Fill).height(1).style(style::block(style::now().line, 0.0)).into()
+}
+
+/// A row's icon, white on a small tile of `colour` that darkens a little toward its foot.
+fn tile<'a>(drawn: &str, colour: Color) -> Element<'a, Message> {
+    let foot = Color { r: colour.r * 0.8, g: colour.g * 0.8, b: colour.b * 0.8, a: 1.0 };
+    container(icon(drawn, 18.0, Color::WHITE)).style(style::shaded(colour, foot, 9.0)).center_x(30).center_y(30).into()
+}
+
+/// A row of Settings: its icon on a tile of `colour`, its name, and at the right what sets it.
+fn named<'a>(drawn: &str, colour: Color, name: &'static str, end: impl Into<Element<'a, Message>>) -> Row<'a, Message> {
+    row![tile(drawn, colour), text(word(name)).color(style::now().head).width(Length::Fill), end.into()]
+        .spacing(12)
+        .align_y(Alignment::Center)
+}
+
+/// A card of Settings around `inside`.
+fn card<'a>(inside: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(inside).style(style::card).padding(24).width(Length::Fill).into()
 }
 
 impl App {
-    /// Settings: whether this computer runs a node; the network, the folder and how long the wallet stays open.
+    /// Settings: whether this computer runs a node and how the app looks; the network, the folder and how long the
+    /// wallet stays open.
     pub fn settings(&self) -> Element<'_, Message> {
         let (runs, stopping) = (self.runs(), self.stopping.is_some());
         let switch = toggler(runs && !stopping)
@@ -93,34 +113,44 @@ impl App {
             .on_toggle_maybe((!stopping).then_some(|on| if on { Message::Asking(true) } else { Message::Stop }));
         let computer = column![
             cap("settings.computer"),
-            row![text(word("settings.run")).color(style::HEAD).width(Length::Fill), switch].align_y(Alignment::Center),
+            named("node", Color::from_rgb8(0x7c, 0x5c, 0xff), "settings.run", switch)
         ]
         .push(stopping.then(|| note(word("settings.run.stopping"))))
         .spacing(14);
+        // The switch is named for the theme in use.
+        let theme = if self.look.dark { "settings.dark" } else { "settings.light" };
+        let dark = toggler(self.look.dark).size(22).style(style::switch).on_toggle(Message::Dark);
+        let edit = |which: usize| {
+            button(icon("right", 18.0, style::now().ink))
+                .style(style::inside)
+                .padding(9)
+                .on_press(Message::Card(Some(which)))
+        };
+        let appearance = column![
+            cap("settings.look"),
+            named("palette", Color::from_rgb8(0xe0, 0x12, 0x9a), theme, dark),
+            rule(),
+            named("card", Color::from_rgb8(0x23, 0xb9, 0x8a), "settings.card.private", edit(0)),
+            rule(),
+            named("card", Color::from_rgb8(0x3d, 0x7b, 0xff), "settings.card.public", edit(1)),
+        ]
+        .spacing(14);
         let test = container(text(word("settings.network.test")).size(12)).style(style::pill).padding([2, 10]);
-        let network = column![
-            row![text(word("settings.network")).color(style::HEAD).width(Length::Fill), test]
-                .align_y(Alignment::Center),
-        ];
+        let network = named("globe", Color::from_rgb8(0x2f, 0x9b, 0xff), "settings.network", test);
         let megabytes = self.size.map(|size| format!(" \u{b7} {} MB", size.div_ceil(1_000_000)));
         let held = format!("{}{}", word("settings.data"), megabytes.unwrap_or_default()).to_uppercase();
-        let open = button(
-            row![icon("folder", 18.0, style::INK), text(word("settings.data.open"))]
-                .spacing(8)
-                .align_y(Alignment::Center),
-        )
-        .style(style::inside)
-        .padding([9, 18])
-        .on_press(Message::Folder);
+        // The folder is drawn on the row's tile, so the button is its words alone and the size keeps to one line.
+        let open =
+            button(text(word("settings.data.open"))).style(style::inside).padding([9, 18]).on_press(Message::Folder);
         let path = container(
             text(self.folder.display().to_string()).font(style::MONO).size(13).wrapping(text::Wrapping::Glyph),
         )
-        .style(style::block(style::FIELD, 12.0))
+        .style(style::block(style::now().field, 12.0))
         .padding([12, 14])
         .width(Length::Fill);
+        let held = text(held).font(style::MONO).size(11).color(style::now().dim).width(Length::Fill);
         let data = column![
-            row![text(held).font(style::MONO).size(11).color(style::DIM).width(Length::Fill), open]
-                .align_y(Alignment::Center),
+            row![tile("folder", Color::from_rgb8(0x6b, 0x72, 0x80)), held, open].spacing(12).align_y(Alignment::Center),
             path,
         ]
         .spacing(14);
@@ -131,30 +161,36 @@ impl App {
             .style(style::inside)
             .padding([9, 18])
             .on_press(Message::Changing(true));
-        let changed = self.changing.1.then(|| text(word("settings.pass.changed")).size(13).color(style::GREEN));
-        let passphrase = row![text(word("first.pass.one")).color(style::HEAD).width(Length::Fill)]
-            .push(changed)
-            .push(change)
-            .spacing(12)
-            .align_y(Alignment::Center);
+        let changed = self.changing.1.then(|| text(word("settings.pass.changed")).size(13).color(style::now().green));
+        let change = row![].push(changed).push(change).spacing(12).align_y(Alignment::Center);
+        let lock_now =
+            button(icon("right", 18.0, style::now().ink)).style(style::inside).padding(9).on_press(Message::Lock);
+        let another = button(icon("right", 18.0, style::now().ink))
+            .style(style::inside)
+            .padding(9)
+            .on_press(Message::Another(true));
         let wallet = column![cap("settings.wallet")]
-            .push(self.can("change-passphrase").then_some(passphrase))
+            .push(
+                self.can("change-passphrase")
+                    .then(|| named("key", Color::from_rgb8(0xff, 0x8a, 0x1f), "first.pass.one", change)),
+            )
             .push(self.can("change-passphrase").then(rule))
             // On a line of its own: beside the three ways there is no room for it in a narrow window.
-            .push(text(word("settings.lock")).color(style::HEAD))
+            .push(named("lock", Color::from_rgb8(0xe5, 0x48, 0x4d), "settings.lock.now", lock_now))
+            .push(rule())
+            .push(self.can("aside").then(|| named("swap", Color::from_rgb8(0x7c, 0x5c, 0xff), "other.title", another)))
+            .push(self.can("aside").then(rule))
+            .push(named("clock", Color::from_rgb8(0x6b, 0x72, 0x80), "settings.lock", space()))
             .push(lock)
             .spacing(14);
         // Shown while on, to turn it off; Locked's switch turns it on with a passphrase that opens the wallet.
         #[cfg(feature = "public-test-network")]
         let wallet = wallet.push(crate::remember::on(&self.folder).then(|| {
-            row![text(word("locked.remember")).color(style::HEAD).width(Length::Fill)]
-                .push(toggler(true).size(22).style(style::switch).on_toggle(Message::Remember))
-                .spacing(12)
-                .align_y(Alignment::Center)
+            let switch = toggler(true).size(22).style(style::switch).on_toggle(Message::Remember);
+            named("shield", Color::from_rgb8(0xff, 0x8a, 0x1f), "locked.remember", switch)
         }));
-        let card = |inside| container(inside).style(style::card).padding(24).width(Length::Fill);
         row![
-            column![card(computer)].width(Length::Fill),
+            column![card(computer), card(appearance)].spacing(24).width(Length::Fill),
             column![card(network), card(data), card(wallet)].spacing(24).width(Length::Fill),
         ]
         .spacing(24)
@@ -163,7 +199,7 @@ impl App {
 
     /// The dialog that changes the passphrase: the one the wallet has, then the new one twice.
     pub fn changing(&self) -> Element<'_, Message> {
-        let close = button(icon("x", 18.0, style::INK))
+        let close = button(icon("x", 18.0, style::now().ink))
             .style(style::inside)
             .width(40)
             .height(40)
@@ -175,14 +211,14 @@ impl App {
             .style(style::act)
             .padding([14, 24])
             .on_press_maybe(self.busy.is_none().then_some(Message::Next));
-        let title = text(word("settings.pass.title")).size(20).font(style::BOLD).color(style::HEAD);
+        let title = text(word("settings.pass.title")).size(20).font(style::BOLD).color(style::now().head);
         let dialog = column![
             row![title.width(Length::Fill), close].align_y(Alignment::Center),
             self.secret("settings.pass.now", 0, None),
             self.secret("settings.pass.new", 1, None),
             self.secret("first.pass.two", 2, None),
         ]
-        .push(self.error.clone().map(|error| text(error).size(13).color(style::WARN)))
+        .push(self.error.clone().map(|error| text(error).size(13).color(style::now().warn)))
         .push(row![space().width(Length::Fill), no, yes].spacing(12))
         .spacing(20);
         container(dialog).style(style::dialog).padding(28).max_width(544).into()

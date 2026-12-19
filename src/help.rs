@@ -39,7 +39,7 @@ impl App {
     pub fn help(&self, links: bool) -> Element<'_, Message> {
         let topics = TOPICS.iter().enumerate().map(|(at, (name, ..))| {
             let current = at == self.topic;
-            let colour = if current { style::INK } else { style::MUTED };
+            let colour = if current { style::now().ink } else { style::now().muted };
             button(row![text(word(name)).width(Length::Fill), icon("right", 18.0, colour)].align_y(Alignment::Center))
                 .style(style::nav(current))
                 .padding([10, 12])
@@ -55,18 +55,22 @@ impl App {
             _ => about,
         };
         let open = about.filter(|_| links).map(|screen| {
-            button(row![text(word("help.open")), icon("right", 18.0, style::INK)].spacing(8).align_y(Alignment::Center))
-                .style(style::inside)
-                .padding([9, 18])
-                .on_press(Message::Go(screen))
+            button(
+                row![text(word("help.open")), icon("right", 18.0, style::now().ink)]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            )
+            .style(style::inside)
+            .padding([9, 18])
+            .on_press(Message::Go(screen))
         });
-        let head = row![text(word(name)).size(20).font(style::BOLD).color(style::HEAD).width(Length::Fill)]
+        let head = row![text(word(name)).size(20).font(style::BOLD).color(style::now().head).width(Length::Fill)]
             .push(open)
             .align_y(Alignment::Center);
         let answers = asked.iter().flat_map(|(question, answer)| {
             [
                 crate::settings::rule(),
-                column![text(word(question)).color(style::HEAD), text(word(answer)).color(style::MUTED)]
+                column![text(word(question)).color(style::now().head), text(word(answer)).color(style::now().muted)]
                     .spacing(4)
                     .into(),
             ]

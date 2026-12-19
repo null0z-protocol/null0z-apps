@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -20,9 +20,12 @@ pub fn port(folder: &Path) -> u16 {
 }
 
 /// The first of `port` and the fifteen after it that no program here holds, so a second node on this computer
-/// (`start-public`, say) does not stop this one; `None` if all are taken.
+/// (`start-public`, say) does not stop this one; `None` if all are taken. An unlisted node holds its port on this
+/// computer's own address alone, which Windows does not count against the address of every network, so both are tried.
 pub fn free(port: u16) -> Option<u16> {
-    (port..port.saturating_add(16)).find(|&port| TcpListener::bind(("0.0.0.0", port)).is_ok())
+    (port..port.saturating_add(16)).find(|&port| {
+        [Ipv4Addr::UNSPECIFIED, Ipv4Addr::LOCALHOST].into_iter().all(|ip| TcpListener::bind((ip, port)).is_ok())
+    })
 }
 
 /// Starts the node, mining if `mine`, below normal priority and with no window, and records Run a node's choice
@@ -323,6 +326,13 @@ mod tests {
     #[test]
     fn a_port_taken_moves_to_the_next_free_one() {
         let held = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert!(free(port).is_some_and(|free| free > port && free < port + 16));
+    }
+
+    #[test]
+    fn a_port_an_unlisted_node_holds_is_taken_too() {
+        let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = held.local_addr().unwrap().port();
         assert!(free(port).is_some_and(|free| free > port && free < port + 16));
     }

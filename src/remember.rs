@@ -24,8 +24,12 @@ pub fn on(folder: &Path) -> bool {
 }
 
 /// Keeps `passphrase` in `folder`, as the wallet writes its store: a new file synced, then renamed over the old,
-/// readable by this user alone where the system says who reads a file.
+/// readable by this user alone where the system says who reads a file. Refused in a folder that cannot be made this
+/// user's own.
 pub fn keep(folder: &Path, passphrase: &Secret) -> io::Result<()> {
+    if !crate::private::own(folder) {
+        return Err(io::Error::other("the wallet's folder is open to other accounts on this computer"));
+    }
     let new = folder.join("passphrase.new");
     let mut open = fs::OpenOptions::new();
     open.write(true).create(true).truncate(true);
