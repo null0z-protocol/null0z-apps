@@ -1253,6 +1253,9 @@ impl App {
             Screen::Passphrase => {
                 if self.fields[0].0.chars().count() < LEAST {
                     self.error = Some(said("first.pass.short", &[("least", &LEAST.to_string())]));
+                } else if !self.fields[0].0.is_ascii() {
+                    // The wallet seals words under ASCII alone, so the passphrase can be typed again on any keyboard.
+                    self.error = Some(word("first.pass.keyboard").to_owned());
                 } else if self.fields[0] != self.fields[1] {
                     self.error = Some(word("first.pass.differ").to_owned());
                 } else {
@@ -1349,6 +1352,9 @@ impl App {
         let Some(service) = self.service.clone() else { return Task::none() };
         if self.fields[1].0.chars().count() < LEAST {
             self.error = Some(said("first.pass.short", &[("least", &LEAST.to_string())]));
+        } else if !self.fields[1].0.is_ascii() {
+            // The wallet seals words under ASCII alone, so the passphrase can be typed again on any keyboard.
+            self.error = Some(word("first.pass.keyboard").to_owned());
         } else if self.fields[1] != self.fields[2] {
             self.error = Some(word("first.pass.differ").to_owned());
         } else {
@@ -3986,6 +3992,16 @@ mod tests {
         assert!(app.short().is_some_and(|said| said.contains("150 NLZ in your public balance")));
         app.all(0, false);
         assert_eq!(app.fields[1].0, "40");
+    }
+
+    /// A passphrase with a letter beyond ASCII is refused here, with why, before the wallet is asked.
+    #[test]
+    fn a_passphrase_is_typed_on_an_english_keyboard() {
+        let mut app = on(Screen::Passphrase);
+        app.fields[0] = Secret("smörgåsbord".to_owned());
+        app.fields[1] = app.fields[0].clone();
+        let _ = app.update(Message::Next);
+        assert!(app.busy.is_none() && app.error.as_deref() == Some(word("first.pass.keyboard")));
     }
 
     /// Another wallet is asked for from Settings, the wallet open: the lock neither offers nor opens it.

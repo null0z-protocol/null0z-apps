@@ -50,6 +50,7 @@ first.pass.differ: The two are not the same. Type both again.
 first.pass.folder: Your wallet's files
 first.pass.go: Finish
 first.pass.hide: Hide
+first.pass.keyboard: Use only letters, digits and signs on an English keyboard.
 first.pass.lead: It locks your 24 words on this computer. You type it to open the wallet.
 first.pass.one: Passphrase
 first.pass.short: Use at least {least} characters.
