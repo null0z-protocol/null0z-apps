@@ -334,6 +334,7 @@ run.is_off: This computer does not run a node
 send.all: All
 send.amount: Amount
 send.available: available
+send.error.funds: Your coins can't cover this amount in one payment. Try a smaller amount, and send the rest in another.
 send.error.moving: {ready} NLZ is ready now; the rest is ready in about {wait}.
 send.error.pools: Some older coins are still moving. Try again in a few minutes.
 send.error.short.public: You have {have} in your public balance, and the fee is up to {fee}.
@@ -374,6 +375,8 @@ send.wait: Wait
 sent.again: Move again
 sent.another: Send another
 sent.lead: It will be in one of the next blocks. You can close the app.
+sent.some.lead: The transactions that went stand, and Activity shows them. Send only what is left, not the whole payment.
+sent.some.title: Part of the payment went through
 sent.title: Sent
 settings.card.private: Private card
 settings.card.public: Public card

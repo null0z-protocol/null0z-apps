@@ -1211,11 +1211,11 @@ impl App {
             return Task::perform(
                 off(move || {
                     let fee = wallet::fee(&service, &payment.to, payment.amount, payment.public);
-                    // The form lets through only what the balance covers: too little then means its notes are
-                    // spent by a payment still waiting for a block.
+                    // The form lets through only what the balance covers, but one transaction spends at most 16
+                    // notes of one pool: a bare too little is that, and only the longer answer is a payment waiting.
                     let waiting = |refusal: Refusal| match (refusal.code.as_str(), refusal.message.as_str()) {
                         ("moving", _) => moving.unwrap_or(refusal.message),
-                        (_, "too little") => word("send.error.waiting").to_owned(),
+                        (_, "too little") => word("send.error.funds").to_owned(),
                         (_, said) if said.starts_with("too little until") => word("send.error.waiting").to_owned(),
                         _ => refusal.message,
                     };
@@ -2473,7 +2473,7 @@ impl App {
 
     /// Whether the payment may be mined though the wallet met an error after it: what left is never sent again.
     fn waits(&self) -> bool {
-        self.failure.as_ref().is_some_and(|refusal| refusal.code == "waits")
+        self.failure.as_ref().is_some_and(|refusal| ["waits", "some"].contains(&refusal.code.as_str()))
     }
 
     /// A payment's state as a title and a line. "Nothing left your wallet" is said only of the refusals that come
@@ -2486,6 +2486,7 @@ impl App {
                 return (format!("{} {}", word("send.progress"), clock(self.payment.1)), word("send.keep_open"));
             }
             Screen::Sent => ("sent.title", "sent.lead"),
+            _ if code == "some" => ("sent.some.title", "sent.some.lead"),
             _ if self.waits() => ("waits.title", "waits.lead"),
             _ if self.unrelayed() => ("failed.title", "failed.relays.lead"),
             _ if BEFORE.contains(&code) => ("failed.title", "failed.lead"),

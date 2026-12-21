@@ -769,6 +769,11 @@ pub fn pay(
         fields.push(("direct", Value::Yes));
     }
     let sent = service.ask(if shield { "move" } else { "send" }, &fields)?;
+    // A payment in several transactions stopped part way: those sent stand, and what is left is said with why.
+    if let Some(left) = sent.get("left").number() {
+        let why = sent.get("why").text().unwrap_or_default();
+        return Err(Refusal { code: "some".to_owned(), message: format!("{} NLZ not sent: {why}", coins(left)) });
+    }
     Ok(sent.get("txid").text().unwrap_or_default().to_owned())
 }
 
