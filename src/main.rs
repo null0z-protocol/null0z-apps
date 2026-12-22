@@ -1807,7 +1807,13 @@ impl App {
     /// Whether the payment on screen was refused for too few relays: sent on, it would reach the node tied to this
     /// computer's address.
     fn unrelayed(&self) -> bool {
-        self.failure.as_ref().is_some_and(|refusal| refusal.code == "relays")
+        self.failure.as_ref().is_some_and(|refusal| refusal.code == "relays") && !self.untaken()
+    }
+
+    /// Whether relays were there and none took the payment on screen: tried again in a minute, it need not be sent
+    /// from this computer's address.
+    fn untaken(&self) -> bool {
+        self.failure.as_ref().is_some_and(|refusal| refusal.message.starts_with("relays: no first relay"))
     }
 
     /// Send's choice of the balance a public payment comes from, the private one first.
@@ -2454,7 +2460,7 @@ impl App {
         if self.unrelayed() {
             return column![note(word("failed.direct.note")), pass].spacing(16);
         }
-        let why = self.failure.as_ref().map(|refusal| refusal.message.clone());
+        let why = self.failure.as_ref().filter(|_| !self.untaken()).map(|refusal| refusal.message.clone());
         column![]
             .push(why.map(|why| text(why).font(style::MONO).size(13).color(style::now().warn)))
             .push(pass)
@@ -2488,6 +2494,7 @@ impl App {
             Screen::Sent => ("sent.title", "sent.lead"),
             _ if code == "some" => ("sent.some.title", "sent.some.lead"),
             _ if self.waits() => ("waits.title", "waits.lead"),
+            _ if self.untaken() => ("failed.title", "failed.busy.lead"),
             _ if self.unrelayed() => ("failed.title", "failed.relays.lead"),
             _ if BEFORE.contains(&code) => ("failed.title", "failed.lead"),
             _ => ("failed.title", "failed.node.lead"),
@@ -3917,6 +3924,19 @@ mod tests {
         }
         for code in ["node", "waits", "call", "ended", "new"] {
             assert!(!refused(code).contains(nothing), "{code}");
+        }
+        // Sent straight to the node only where there are no relays, not where they took nothing just now.
+        for (message, direct) in [
+            ("relays: fewer than three registered relays answered", true),
+            ("relays: no first relay offered the payment took it, so it was not sent", false),
+        ] {
+            let mut app = on(Screen::Failed);
+            app.failure = Some(Refusal { code: "relays".to_owned(), message: message.to_owned() });
+            assert!(app.standing().1.contains(nothing));
+            let mut drawn = iced_test::simulator(app.view());
+            assert_eq!(drawn.find(word("failed.direct")).is_ok(), direct, "{message}");
+            assert_eq!(drawn.find(word("failed.busy.lead")).is_ok(), !direct, "{message}");
+            assert!(drawn.find(word("failed.again")).is_ok() && drawn.find(message).is_err());
         }
         // Waiting, it has no button that sends it again, though a passphrase is typed.
         let mut app = on(Screen::Failed);

@@ -30,6 +30,7 @@ error.ended.paying: The wallet stopped while paying. Type your passphrase to ope
 error.ended: The wallet stopped. Type your passphrase to open it again.
 error.no_node: No node to read the chain from. Add one to the file peers.
 failed.again: Try again
+failed.busy.lead: No relay took the payment, so it was not sent. Nothing left your wallet. Try again in a minute.
 failed.change: Change the payment
 failed.direct.note: Sent directly, the node it goes to sees this computer's internet address.
 failed.direct: Send it directly
