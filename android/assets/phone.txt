@@ -1,0 +1,57 @@
+failed.lead: Nothing left your wallet.
+first.pass.differ: The two passphrases do not match.
+first.restore.count: Only {n} of the 24 boxes are filled.
+first.restore.lead: One word in each box, in the order you wrote them.
+first.words.warning: Anyone with these words can spend your NLZ. If you lose them, the NLZ cannot be recovered.
+home.none: No payments yet.
+home.older: {amount} NLZ in older coins is not in this balance. It can be spent once the wallet moves it.
+move.go: Move
+phone.look.card0: Private card
+phone.look.card1: Public card
+phone.look.colour: Colour
+phone.look.dark: Dark mode
+phone.look.light: Light mode
+phone.look.style: Card style
+phone.look: Appearance
+phone.other.back: Open the wallet that was here
+phone.other.failed: The wallet could not be set aside.
+phone.other.lead: This wallet stays on the phone, sealed and set aside. Its passphrase opens it here again.
+phone.other: Use another wallet
+phone.processor: This phone's processor is too old to run the wallet.
+phone.scan.denied: The wallet may not use the camera. Android's settings allow it.
+phone.scan.lead: Point the camera at the code on the site's page.
+phone.scan.none: The camera could not be opened.
+phone.scan.other: That code is not a site's request.
+phone.scan: Scan a site's code
+phone.settings.about: About
+phone.settings.chain: Network
+phone.settings.lock: Lock now
+phone.settings.network: Network
+phone.settings.node.default: Default
+phone.settings.node.go: Use this node
+phone.settings.node.place: Address and port
+phone.settings.node: Node
+phone.settings.passphrase.done: Passphrase changed
+phone.settings.passphrase.go: Change
+phone.settings.passphrase.new: New passphrase
+phone.settings.passphrase.now: Current passphrase
+phone.settings.passphrase: Change passphrase
+phone.settings.security: Security
+phone.settings.version: Version
+phone.settings: Settings
+phone.site.marks: The site may ask if this is your wallet. Say yes only if it shows these numbers.
+phone.site.paying: A payment is on its way. Start again on the site when it has gone.
+phone.unread: Still catching up with the network. Try again when Home says Up to date.
+receive.copied: Copied
+receive.share: Share
+send.error.funds: Your coins can't cover this amount in one payment. Try a smaller amount.
+send.error.waiting: A payment you sent is still waiting for a block. Try again once it is in one.
+send.go: Send
+send.part: Preparing part {n} of the payment.
+send.parts: Transactions
+send.proving: Preparing the payment. This takes about half a minute.
+send.review.fix: Check the fields above.
+sent.some.lead: {sent} of its transactions went, and they stand. {left} NLZ was not sent and is still in your wallet.
+sent.some.rest: Send what is left
+sent.some.title: Part of the payment went through
+state.catching_up: Reading new blocks

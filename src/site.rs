@@ -21,16 +21,14 @@ const FIELD: &str = "site";
 /// How long the site has to take the answer, looking its name up included.
 const WAIT: Duration = Duration::from_secs(30);
 
-/// The two things a site asks: the start of its link, the wallet's calls that read and answer it, and the words of its
-/// screen (title, yes, done).
-const KINDS: [(&str, [&str; 2], [&str; 3]); 2] = [
-    ("nlz:login?", ["login-ask", "login"], ["site.login", "site.login.yes", "site.login.done"]),
-    ("nlz:action?", ["action-ask", "action"], ["site.action", "site.action.yes", "site.action.done"]),
-];
+/// The two things a site asks: the start of its link, the wallet's calls that read and answer it, and its screen's
+/// title. A login's names no sign-in: a site also links a wallet to an account with one, and its own line says which.
+const KINDS: [(&str, [&str; 2], &str); 2] =
+    [("nlz:login?", ["login-ask", "login"], "site.login"), ("nlz:action?", ["action-ask", "action"], "site.action")];
 
 /// What a link asks, or `None` for one that asks neither.
-fn kind(link: &str) -> Option<([&'static str; 2], [&'static str; 3])> {
-    KINDS.iter().find(|(start, ..)| link.starts_with(start)).map(|(_, calls, words)| (*calls, *words))
+fn kind(link: &str) -> Option<([&'static str; 2], &'static str)> {
+    KINDS.iter().find(|(start, ..)| link.starts_with(start)).map(|(_, calls, title)| (*calls, *title))
 }
 
 /// The link among the program's arguments, if one is a site's.
@@ -59,8 +57,8 @@ pub struct Asking {
     busy: bool,
     /// The passphrase just typed did not open the wallet.
     wrong: bool,
-    /// How it ended: what is said of it, and whether the site took the answer.
-    end: Option<(String, bool)>,
+    /// Why it came to nothing, once it did.
+    end: Option<String>,
 }
 
 /// What the person did with a request, or what came of it. An answer carries its link: one for a request no longer on
@@ -173,6 +171,11 @@ fn why(refusal: Refusal) -> String {
     }
 }
 
+/// The window put out of the way, so that the site's page or the program that sent the link is in front again.
+fn back() -> Task<Message> {
+    iced::window::latest().and_then(|window| iced::window::minimize(window, true))
+}
+
 impl App {
     /// A site's link came: the wallet is asked what it asks. One request is on screen at a time, so no page can put
     /// another's in its place while the person types; and none comes between them and a payment or a passphrase of the
@@ -191,7 +194,7 @@ impl App {
             return Task::none();
         }
         let (folder, kept, asked) = (self.folder.clone(), self.service.clone(), link.clone());
-        let end = self.at_hand().then(|| (word("site.busy").to_owned(), false));
+        let end = self.at_hand().then(|| word("site.busy").to_owned());
         let (passphrase, busy) = (Secret::default(), end.is_none());
         self.site = Some(Asking { link, request: None, passphrase, busy, wrong: false, end });
         if !busy {
@@ -216,29 +219,36 @@ impl App {
                     // Its field is not typed in before the person clicks it: they may be typing the passphrase for
                     // something else as the request comes, and Enter would answer it unread.
                     Ok(request) => site.request = Some(request),
-                    Err(refusal) => site.end = Some((why(refusal), false)),
+                    Err(refusal) => site.end = Some(why(refusal)),
                 }
             }
             Step::Typed(typed) => (site.passphrase, site.wrong) = (typed, false),
             Step::Yes if !site.busy && site.end.is_none() && !site.passphrase.0.is_empty() => return self.site_yes(),
             Step::Answered(link, answered) if link == site.link => {
                 site.busy = false;
-                let done = kind(&link).map_or("site.silent", |(_, [_, _, done])| done);
                 site.end = match answered {
                     Err(refusal) if refusal.code == "passphrase" => {
                         site.wrong = true;
                         // They had chosen this field.
                         return iced::widget::operation::focus(FIELD);
                     }
-                    Err(refusal) => Some((why(refusal), false)),
-                    Ok(Some(200)) => Some((word(done).to_owned(), true)),
-                    Ok(Some(409)) => Some((word("site.answered").to_owned(), false)),
-                    Ok(Some(403)) => Some((word("site.refused").to_owned(), false)),
-                    Ok(_) => Some((word("site.silent").to_owned(), false)),
+                    Err(refusal) => Some(why(refusal)),
+                    Ok(Some(200)) => {
+                        self.site = None;
+                        return back();
+                    }
+                    Ok(Some(409)) => Some(word("site.answered").to_owned()),
+                    Ok(Some(403)) => Some(word("site.refused").to_owned()),
+                    Ok(_) => Some(word("site.silent").to_owned()),
                 };
             }
             // Signed and on its way, it is not taken back: how it ends is still said.
-            Step::Close if !site.busy || site.request.is_none() => self.site = None,
+            Step::Close if !site.busy || site.request.is_none() => {
+                // One never shown leaves the person where they were: what is said of it is about this window.
+                if self.site.take().is_some_and(|site| site.request.is_some()) {
+                    return back();
+                }
+            }
             _ => {}
         }
         Task::none()
@@ -265,7 +275,7 @@ impl App {
     /// The request's dialog: the site, what it asks, the address, and the passphrase that answers it; then how it
     /// ended.
     pub fn site_asking<'a>(&'a self, site: &'a Asking) -> Element<'a, Message> {
-        let [title, yes, _] = kind(&site.link).map_or(["site.login"; 3], |(_, words)| words);
+        let title = kind(&site.link).map_or("site.login", |(_, title)| title);
         let close = Message::Site(Step::Close);
         let x = button(icon("x", 18.0, style::now().ink)).style(style::inside).width(40).height(40).padding(10);
         let head = text(word(title)).size(20).font(style::BOLD).color(style::now().head).width(Length::Fill);
@@ -278,12 +288,10 @@ impl App {
             row![space().width(Length::Fill), button.on_press(message)]
         };
         let page = match (&site.end, &site.request) {
-            (Some((said, taken)), request) => {
-                let colour = if *taken { style::now().ink } else { style::now().warn };
-                page.push(request.as_ref().map(|request| named(&request.site)))
-                    .push(text(said.as_str()).color(colour))
-                    .push(last("site.close", close))
-            }
+            (Some(said), request) => page
+                .push(request.as_ref().map(|request| named(&request.site)))
+                .push(text(said.as_str()).color(style::now().warn))
+                .push(last("site.close", close)),
             (None, None) => page.push(text(word("site.reading")).color(style::now().muted)),
             (None, Some(request)) => {
                 let login = site.link.starts_with(KINDS[0].0);
@@ -294,7 +302,7 @@ impl App {
                         field.secure(true).id(FIELD)
                     });
                 let ready = !site.busy && !site.passphrase.0.is_empty();
-                let yes = button(text(word(if site.busy { "site.sending" } else { yes })).font(style::BOLD))
+                let yes = button(text(word(if site.busy { "site.sending" } else { "site.yes" })).font(style::BOLD))
                     .style(style::act)
                     .padding([14, 24])
                     .on_press_maybe(ready.then_some(Message::Site(Step::Yes)));
@@ -393,18 +401,13 @@ pub mod tests {
         } else {
             "play.harbour-boats.example".to_owned()
         };
-        let end = |said, taken| Some((word(said).to_owned(), taken));
         Asking {
             link: KINDS[usize::from(action)].0.to_owned(),
             request: Some(Request { site, says, address }),
             passphrase: Secret("a passphrase".to_owned()),
             busy: name.contains("sending"),
             wrong: name.contains("wrong"),
-            end: match name.rsplit('-').next() {
-                Some("done") => end("site.login.done", true),
-                Some("answered") => end("site.answered", false),
-                _ => None,
-            },
+            end: name.ends_with("answered").then(|| word("site.answered").to_owned()),
         }
     }
 
@@ -524,7 +527,7 @@ pub mod tests {
             let mut app = app(screen);
             set(&mut app);
             let _ = app.linked("nlz:login?one".to_owned());
-            app.site.take().expect("said").end == Some((word("site.busy").to_owned(), false))
+            app.site.take().expect("said").end == Some(word("site.busy").to_owned())
         };
         assert!(turned(Screen::Sending, |_| ()) && turned(Screen::Failed, |_| ()));
         assert!(turned(Screen::Send, |app| app.fields[3] = Secret("typed".to_owned())));
@@ -565,16 +568,35 @@ pub mod tests {
             assert!(!site.busy);
             (site.end, site.wrong)
         };
-        let said = |name, taken| (Some((word(name).to_owned(), taken)), false);
-        assert_eq!(ends(Ok(Some(200))), said("site.login.done", true));
-        assert_eq!(ends(Ok(Some(409))), said("site.answered", false));
-        assert_eq!(ends(Ok(Some(403))), said("site.refused", false));
+        let said = |name| (Some(word(name).to_owned()), false);
+        assert_eq!(ends(Ok(Some(409))), said("site.answered"));
+        assert_eq!(ends(Ok(Some(403))), said("site.refused"));
         // A redirect is no yes, and no answer is not a refusal.
-        assert_eq!(ends(Ok(Some(302))), said("site.silent", false));
-        assert_eq!(ends(Ok(None)), said("site.silent", false));
-        assert_eq!(ends(Err(refusal("ended"))), said("site.ended", false));
-        assert_eq!(ends(Err(refusal("address"))), said("site.address.other", false));
+        assert_eq!(ends(Ok(Some(302))), said("site.silent"));
+        assert_eq!(ends(Ok(None)), said("site.silent"));
+        assert_eq!(ends(Err(refusal("ended"))), said("site.ended"));
+        assert_eq!(ends(Err(refusal("address"))), said("site.address.other"));
         assert_eq!(ends(Err(refusal("passphrase"))), (None, true), "asked again");
+    }
+
+    /// Approved or refused, the window goes behind the page that asked; a request that could not be shown, or that
+    /// came to nothing, stays to be read.
+    #[test]
+    fn an_answered_request_goes_back_to_who_asked() {
+        let link = "nlz:login?one";
+        let after = |request: bool, busy: bool, step: Step| {
+            let mut app = app(Screen::Locked);
+            app.site = Some(Asking { link: link.to_owned(), busy, ..drawn("login") });
+            app.site.as_mut().expect("just set").request.take_if(|_| !request);
+            let back = app.site_step(step).units() > 0;
+            (app.site.is_none(), back)
+        };
+        let answered = |status| Step::Answered(link.to_owned(), Ok(Some(status)));
+        assert_eq!(after(true, true, answered(200)), (true, true));
+        assert_eq!(after(true, false, Step::Close), (true, true));
+        assert_eq!(after(true, true, answered(409)), (false, false));
+        assert_eq!(after(true, true, Step::Close), (false, false), "on its way, it is not taken back");
+        assert_eq!(after(false, false, Step::Close), (true, false));
     }
 
     #[test]

@@ -680,11 +680,12 @@ impl App {
         }
     }
 
-    /// The window shown again and brought forward.
+    /// The window shown again and brought forward, out of the taskbar first: a minimized one takes no focus.
     fn show() -> Task<Message> {
         iced::window::latest().and_then(|window| {
             Task::batch([
                 iced::window::set_mode(window, iced::window::Mode::Windowed),
+                iced::window::minimize(window, false),
                 iced::window::gain_focus(window),
             ])
         })
@@ -4230,13 +4231,12 @@ mod tests {
     }
 
     /// What a site asks, over the page it came to.
-    const SITES: [(Screen, &str); 8] = [
+    const SITES: [(Screen, &str); 7] = [
         (Screen::Home, "home-site-login"),
         (Screen::Home, "home-site-login-new"),
         (Screen::Locked, "locked-site-login-wrong"),
         (Screen::Home, "home-site-login-long"),
         (Screen::Home, "home-site-login-sending"),
-        (Screen::Home, "home-site-login-done"),
         (Screen::Home, "home-site-login-answered"),
         (Screen::Home, "home-site-action"),
     ];

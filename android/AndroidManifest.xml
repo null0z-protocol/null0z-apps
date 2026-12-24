@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.null0z.wallet"
+    android:versionCode="1" android:versionName="0.1">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- For the code a site shows on another screen. Asked for when it is first scanned; the rest works without. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- From Android 12, so that no other app's window is drawn over this one (Main.onCreate). -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+    <!-- No backups and no transfer to a new phone: the sealed words and the store stay on this one. From Android 12
+         allowBackup alone still lets a phone-to-phone transfer copy them, so the extraction rules leave everything
+         out of both. The wallet program is a native library unpacked beside the app, which is where Android lets an
+         app run a program from. -->
+    <application android:label="Null0z" android:icon="@drawable/launcher" android:allowBackup="false" android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/extraction"
+        android:extractNativeLibs="true" android:theme="@style/App">
+        <!-- Every change of the phone's settings is the activity's to live through: made again, it would end the
+             wallet program under a payment being proven, or take the 24 words off the screen. There is
+             one of it, so a site's link never starts a second wallet on the same folder. Its task has no name, so on
+             Android 9 and 10 no other app's screen can be put into it. -->
+        <activity android:name=".Main" android:exported="true" android:windowSoftInputMode="adjustResize"
+            android:launchMode="singleTask" android:taskAffinity=""
+            android:resizeableActivity="false" android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- A site's request, opened from a page or another app on this phone. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nlz" />
+            </intent-filter>
+            <!-- The same by way of null0z.org. Any app may take `nlz:` links as its own and answer in the wallet's place;
+                 these Android gives only to the app whose signing key the site names (.well-known/assetlinks.json). That
+                 one page, so that the rest of the site opens in the browser. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="null0z.org" android:path="/open" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

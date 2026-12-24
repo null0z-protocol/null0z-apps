@@ -2,6 +2,8 @@
 
 The Null0z desktop app: a wallet first, and a node beside it, for Windows and Linux.
 
+The app for Android phones is in [`android`](android).
+
 Issues and pull requests go to [null0z-protocol/null0z](https://github.com/null0z-protocol/null0z).
 
 ## What it does

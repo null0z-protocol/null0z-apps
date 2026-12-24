@@ -1,0 +1,232 @@
+activity.all: All
+activity.block: Block
+activity.col.state: State
+activity.col.when: When
+activity.detail.into: Balance
+activity.detail: Payment
+activity.in: In
+activity.kind.mined: Mined a block
+activity.kind.received: Received
+activity.kind.sent: Sent
+activity.kind.sent_public: Sent publicly
+activity.kind.shielded: Moved to private
+activity.kind.unshielded: Moved to public
+activity.out: Out
+activity.state.mined: Mined
+activity.state.waiting: Waiting
+app.title: Null0z
+balance.private: Private
+balance.public: Public
+error.ended: The wallet stopped. Type your passphrase to open it again.
+error.ended.paying: The wallet stopped while paying. Type your passphrase to open it. Look in Activity before you send the payment again.
+error.no_node: There is no node to read the chain from. Name one in the file peers.
+failed.again: Try again
+failed.busy.lead: No relay took the payment, so it was not sent. Nothing left your wallet. Try again in a minute.
+failed.change: Change the payment
+failed.direct.note: Sent directly, the node it goes to sees this computer's address.
+failed.direct: Send it directly
+failed.lead: The wallet refused it. Nothing left your wallet.
+failed.node.lead: The node did not take it. Look in Activity before you send it again.
+failed.relays.lead: The wallet could not find three relays, so it did not send. Nothing left your wallet.
+failed.step: Refused
+failed.title: The payment did not go through
+failed.why: This happens when the fee is too low, the network is busy or a check fails. Trying again often works.
+first.back: Back
+first.check.again: Not sure of your paper? Go back to see the 24 words again.
+first.check.go: Check
+first.check.lead: Type words 4, 11 and 19 from your paper.
+first.check.title: Check what you wrote
+first.check.word: Word {n}
+first.check.wrong: Word {n} does not match. Look at your paper and type it again.
+first.continue: Continue
+first.of: of
+first.pass.differ: The two are not the same. Type both again.
+first.pass.folder: Your wallet's files
+first.pass.go: Finish
+first.pass.keyboard: Use only letters, digits and signs on an English keyboard.
+first.pass.lead: It locks your 24 words on this computer. You will type it to open the wallet.
+first.pass.note: If you forget the passphrase, you can restore the wallet from your 24 words.
+first.pass.one: Passphrase
+first.pass.short: Use at least {least} characters.
+first.pass.title: Choose a passphrase
+first.pass.two: Type it again
+first.restore.count: That is {n} words. A wallet has 24. Type them all again.
+first.restore.go: Restore
+first.restore.lead: In the order you wrote them down.
+first.restore.no_wallet: These 24 words do not make a wallet. Check their order against your paper.
+first.restore.title: Type your 24 words
+first.restore.type: Type all 24
+first.rewards.private.text: Private: only you can see what you have mined.
+first.role.miner.text: Also mine. Each block found pays {reward} to your wallet.
+first.role.miner: Node and miner
+first.role.node.text: Keep a copy of the chain and help check payments.
+first.role.node: Node
+first.step: Step
+first.wallet.lead: A wallet is kept as 24 words. Whoever has the words has the NLZ.
+first.wallet.new.text: You will get 24 words to write down.
+first.wallet.new: Make a new wallet
+first.wallet.restore.text: You will type the 24 words of a wallet you already have.
+first.wallet.restore: Restore a wallet
+first.wallet.title: Set up your wallet
+first.words.done: I have written them down
+first.words.lead: Write them on paper, in order. They are shown only once.
+first.words.title: Write down these 24 words
+first.words.warning: Anyone with these words can spend your NLZ. If you lose them, nothing can bring it back.
+home.all: See all
+home.mining: {amount} NLZ mined, spendable at block {block}
+home.moving.value: {amount}, ready in about {wait}
+home.moving: Moving
+home.older: {amount} NLZ in older coins, not in this balance. They cannot be spent until the wallet moves them.
+home.private.note: Only you can see this.
+home.private: Private balance
+home.public.note: Anyone can see this.
+home.public: Public balance
+home.reading: The wallet is reading the chain. The first time takes a few minutes; your balances show when it is done.
+home.ready: Ready
+home.recent: Recent activity
+home.renewing: Moving {amount} NLZ from an older pool. Payments wait until it is done.
+home.unreachable: The wallet cannot reach a node on the network. Check that this computer is online; it keeps trying.
+locked.lead: Type your passphrase to open it.
+locked.node: If this computer runs a node, the node keeps running while the wallet is locked.
+locked.open: Open
+locked.title: Wallet locked
+locked.wrong: That passphrase does not open the wallet.
+mark.0z: 0z
+mark.null: null
+mining.found: Blocks found
+mining.unit: hashes a second
+move.from: From
+move.holds: holds
+move.linked: The same amount moved in and back out soon after links the two addresses.
+move.now: Move now (ties the move to this moment)
+move.shield.seen: Others can see this amount leave your public balance. They cannot see where it goes after that.
+move.shield: Public to private
+move.title: Move between balances
+move.to: To
+move.unshield.seen: Others can see this amount arrive in your public balance, and where it goes after that.
+move.unshield: Private to public
+nav.activity: Activity
+nav.group.app: This app
+nav.group.node: Run a node
+nav.group.wallet: Wallet
+nav.home: Home
+nav.move: Move
+nav.network: Private network
+nav.node: Node
+nav.receive: Receive
+nav.run: Run a node
+nav.send: Send
+network.browser: Other programs
+network.copy: Copy
+network.fact.address: Browser address
+network.fact.off: Off
+network.facts: Now
+network.hop.exit: Exit
+network.is_off.text: A browser pointed at it cannot connect. The wallet still sends its payments through relays.
+network.is_off: The private network is off
+network.is_on.text: What you open through it reaches the web through three relays.
+network.is_on: The private network is on
+network.note: Keys never go into a browser. Your wallet stays in this app.
+network.open.note.off: Turns the private network on, then opens your own browser through it.
+network.open: Open a private browser
+network.step.three.text: In Firefox, turn on "Proxy DNS when using SOCKS v5". Without it, your provider sees the name of each site you open.
+network.step.three: Send name lookups through the proxy
+network.step.two: In the program's proxy settings, choose SOCKS5 and type this address
+network.stuck.again: Try again
+network.stuck.one: Check that this computer is online.
+network.stuck.text: No relay it knows can be reached. It has stopped: it never uses relays it does not know. A browser pointed at it shows an error.
+network.stuck.two: Wait a minute, then try again. If it goes on, get the latest version of the app.
+network.stuck: The private network cannot connect
+node.behind: This computer has block {height}, fetching the rest
+node.height: Chain height
+node.moved: Port {asked} is taken, so this node listens on {port}.
+node.peers.note: Computers linked to this one
+node.peers: Peers
+node.rate: Mining rate
+node.stop.note: Stopping also stops mining.
+node.stop: Stop the node
+node.taken: Port {port} and the fifteen after it are taken.
+receive.copy: Copy address
+receive.full: Show the full address
+receive.private.title: Private address
+receive.public.note: Payments to this address arrive in your public balance. Anyone can see them.
+receive.public.title: Public address
+run.ask.title: What should this computer do?
+run.ask.yes: Start the node
+run.is_off.text: The wallet works without one. It reads the chain from a node on the network, through relays.
+run.is_off: This computer does not run a node
+run.mine.text: Each block this computer finds pays {reward} to your wallet.
+run.mine: Mining, if you want it
+run.node.text: This computer checks every block and payment itself, and helps others do the same.
+run.node: Your own copy of the chain
+send.all: All
+send.amount: Amount
+send.available: available
+send.error.moving: {ready} NLZ is ready now; the rest is ready in about {wait}.
+send.error.pools: Some coins are moving to the newest pool. Try again in a few minutes.
+send.error.short: You have {have} in your private balance, and the fee is up to {fee}.
+send.error.waiting: A payment you sent is still waiting for a block. The rest of this balance can be spent once it is in one.
+send.fee.most: up to {fee}
+send.fee: Fee
+send.keep_open: Keep the app open until the payment is sent.
+send.kind: Kind
+send.memo.hint: Only the receiver can read it
+send.memo: Memo
+send.moves: {n} older coins move first, sent just before this payment, which links them to it.
+send.optional: Optional
+send.passphrase.wrong: That passphrase does not open this wallet.
+send.passphrase: Passphrase
+send.paste: Paste
+send.payment: Payment
+send.progress: Sending
+send.public.note: Anyone can see a public payment.
+send.public: Pay publicly
+send.review.fix: Fix what is marked to go on.
+send.review: Review
+send.step.four: Waiting for the next block
+send.step.one: Getting the payment ready
+send.step.three: Sending it to the network
+send.step.two: Proving the payment
+send.to.hint: Private or public address
+send.to: To
+send.total: Total
+send.wait.private: 1 to 2 minutes
+send.wait: Wait
+sent.another: Send another
+sent.lead: It will be in one of the next blocks. You can close the app.
+sent.title: Sent
+settings.rewards: Mining rewards go to
+site.action: Approve
+site.address.either: The one you use there, or a new one if this is your first time
+site.address.new: A new one, for this site alone
+site.address.other: This request is for an address of another wallet. Sign in on the site with this wallet first.
+site.address: Your address there
+site.answered: Someone else answered this first, not you. Close that page and start again on the site.
+site.asks: The site asks you to approve
+site.close: Close
+site.done: Approved.
+site.ended: This request has ended. Start again on the site.
+site.link: The wallet cannot read this link. Start again on the site.
+site.login: Request from a site
+site.no: No
+site.none: Open your wallet first, then start again on the site.
+site.reading: Reading the request
+site.refused: The site did not accept it. Start again on the site.
+site.says: The site says
+site.sending: Answering
+site.silent: The site did not answer. Look at its page, and start again there if nothing changed.
+site.transaction: This wallet cannot approve this.
+site.yes: Yes, approve
+site.yourself: Did you start this yourself, on this site, just now?
+state.block: Block
+state.catching_up: Catching up
+state.network.test: Test network
+state.relays: Through relays
+state.unreachable: No connection
+state.up_to_date: Up to date
+unit.nlz: NLZ
+wait.hours: {n} hours
+wait.minutes: {n} minutes
+waits.activity: See activity
+waits.lead: The network has not confirmed it has the payment. Do not send it again. Activity shows what happens to it.
+waits.title: The payment is waiting

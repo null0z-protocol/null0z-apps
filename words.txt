@@ -402,8 +402,6 @@ settings.rewards: Mining rewards go to
 settings.run.stopping: Stopping. The node saves the chain first.
 settings.run: Run a node
 settings.wallet: Wallet
-site.action.done: Approved. You can go back to the page.
-site.action.yes: Yes, approve
 site.action: Approve
 site.address.either: The one you use there, or a new one if this is your first time
 site.address.new: A new one, for this site alone
@@ -415,9 +413,7 @@ site.busy: Something else is open in your wallet. Finish it or close it, then st
 site.close: Close
 site.ended: This request has ended. Start again on the site.
 site.link: The wallet cannot read this link. Start again on the site.
-site.login.done: You are signed in. You can go back to the page.
-site.login.yes: Yes, sign in
-site.login: Sign in
+site.login: Request from a site
 site.no: No
 site.none: Open your wallet first, then start again on the site.
 site.reading: Reading the request
@@ -426,6 +422,7 @@ site.says: The site says
 site.sending: Answering
 site.silent: The site did not answer. Look at its page, and start again there if nothing changed.
 site.transaction: This wallet cannot approve this.
+site.yes: Yes, approve
 site.yourself: Did you start this yourself, on this site, just now?
 state.block: Block
 state.catching_up: Wallet catching up
