@@ -19,7 +19,7 @@ mod tests {
     use super::WORDS;
 
     /// The sources whose names the tests read.
-    const SOURCES: [&str; 12] = [
+    const SOURCES: [&str; 13] = [
         include_str!("main.rs"),
         include_str!("aside.rs"),
         include_str!("help.rs"),
@@ -27,6 +27,7 @@ mod tests {
         include_str!("relay.rs"),
         include_str!("running.rs"),
         include_str!("settings.rs"),
+        include_str!("site.rs"),
         include_str!("node.rs"),
         include_str!("style.rs"),
         include_str!("tray.rs"),

@@ -16,12 +16,22 @@ path = "src/main.rs"
 # the app links (it holds no key or circuit, only JSON and the node's cookie, which the app does not use).
 rpc = { version = "0.1.0", path = "../coin/crates/rpc" }
 iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "svg", "qr_code", "thread-pool", "x11", "wayland", "crisp"] }
+# The wallet's answer to a site it signs in to, sent over HTTPS (src/site.rs): TLS alone and no HTTP client, since one
+# POST and the status of its reply are all that is said. Its cryptography is AWS-LC, for the post-quantum key exchange
+# with sites that have it (X25519MLKEM768): an answer recorded on its way says which address signed in where. Asking the
+# system's curl would need no crate, but a wallet that starts it to send something is what virus scanners stop.
+rustls = { version = "=0.23.49", default-features = false, features = ["prefer-post-quantum", "std", "tls12"] }
+# The authorities a site's certificate is checked against: Mozilla's list, as data.
+webpki-roots = "=1.0.12"
 
 [target.'cfg(windows)'.dependencies]
 # The app's icon in the notification area, with Open and Quit, where closing the window leaves it with its node: a
 # safe wrapper over the shell's Shell_NotifyIconW, which windows-sys under winit offers only as unsafe calls. No
 # default features, so no GTK backend; it brings muda (its menu), keyboard-types and crossbeam-channel.
 tray-icon = { version = "=0.28.0", default-features = false }
+# `nlz:` links opened with the app, noted under the user's own part of the registry: Microsoft's safe wrapper over the
+# calls that windows-sys offers only as unsafe ones.
+windows-registry = "=0.101.0"
 
 [features]
 # A build for the public test network: "Open without the passphrase on this computer", which keeps the passphrase in

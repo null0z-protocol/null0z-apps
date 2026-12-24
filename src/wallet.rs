@@ -34,9 +34,11 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// The folder everything is kept in: the one named first on the command line, or `data` beside this program.
+/// The folder everything is kept in: the one named first on the command line, or `data` beside this program. A link
+/// (`site::link`) names none.
 pub fn folder() -> PathBuf {
-    std::env::args_os().nth(1).map_or_else(
+    let named = std::env::args_os().nth(1).filter(|arg| !arg.to_string_lossy().starts_with("nlz:"));
+    named.map_or_else(
         || {
             std::env::current_exe()
                 .ok()

@@ -17,6 +17,7 @@ mod relay;
 mod remember;
 mod running;
 mod settings;
+mod site;
 mod style;
 mod tray;
 mod wallet;
@@ -36,17 +37,18 @@ use words::{said, word};
 const MARK: &[u8] = include_bytes!("../assets/icon.rgba");
 
 fn main() -> iced::Result {
-    // A second start shows the running copy's window and ends.
+    // A second start shows the running copy's window, hands it a site's link if it was given one, and ends.
     let folder = wallet::folder();
-    let Some(alone) = tray::alone(&folder) else { return Ok(()) };
+    let link = site::link();
+    let Some(alone) = tray::alone(&folder, link.as_deref()) else { return Ok(()) };
     // Before any secret is read or written there. A folder other accounts can still read keeps no passphrase.
     if !private::make(&folder) {
         #[cfg(feature = "public-test-network")]
         let _ = remember::forget(&folder);
     }
     // Made before the window, on the thread whose event loop serves it; handed to the app once.
-    let tray = std::cell::Cell::new(Some(tray::Tray::new(MARK, 64, alone)));
-    iced::application(move || App::boot(tray.take()), App::update, App::view)
+    let tray = std::cell::Cell::new(Some(tray::Tray::new(MARK, 64, alone, link)));
+    iced::application(move || App::boot(folder.clone(), tray.take()), App::update, App::view)
         .title(|_: &App| word("app.title").to_owned())
         .theme(|_: &App| style::theme())
         .settings(settings())
@@ -324,6 +326,8 @@ enum Message {
     RelayDone(relay::Ask, Result<(), String>),
     /// The calls the wallet program answers.
     Calls(Vec<String>),
+    /// A step in answering what a site asks.
+    Site(site::Step),
     /// The passphrase forgotten: on to the 24 words, which seal under a new one.
     Forgot,
     /// The dialog that changes the passphrase, opened or closed.
@@ -504,15 +508,12 @@ struct App {
     another: (bool, bool),
     /// The wallets set aside here, newest first, each with the seconds since 1970 it was set aside at.
     asides: Vec<(String, u64)>,
+    /// What a site asks, while it is on screen.
+    site: Option<site::Asking>,
 }
 
 impl App {
-    /// The app at its start: the first run if the folder has no words, else locked.
-    fn new() -> Self {
-        Self::at(wallet::folder())
-    }
-
-    /// The app on `folder`.
+    /// The app on `folder`: the first run if the folder has no words, else locked.
     fn at(folder: PathBuf) -> Self {
         let first = std::fs::metadata(folder.join("words")).map_or(true, |file| file.len() == 0);
         Self {
@@ -536,6 +537,7 @@ impl App {
             relay: relay::Relay::default(),
             another: (false, false),
             asides: Vec::new(),
+            site: None,
             folder,
             screen: if first { Screen::Setup } else { Screen::Locked },
             new: true,
@@ -585,8 +587,8 @@ impl App {
     }
 
     /// The app as it starts in its window, with `tray`, heard from then on.
-    fn boot(tray: Option<tray::Tray>) -> (Self, Task<Message>) {
-        let mut app = Self::new();
+    fn boot(folder: PathBuf, tray: Option<tray::Tray>) -> (Self, Task<Message>) {
+        let mut app = Self::at(folder);
         app.tray = tray;
         style::set(!app.look.dark);
         let asks = app.tray_asks();
@@ -656,6 +658,16 @@ impl App {
     /// A message with the next thing asked of the icon in the notification area.
     fn tray_asks(&self) -> Task<Message> {
         self.tray.as_ref().map_or_else(Task::none, |tray| Task::perform(off(tray.heard()), Message::Tray))
+    }
+
+    /// What was asked of the app from outside its window.
+    fn called(&mut self, asked: tray::Asked) -> Task<Message> {
+        let link = match asked {
+            tray::Asked::Quit => return self.quit(),
+            tray::Asked::Open => Task::none(),
+            tray::Asked::Link(link) => self.linked(link),
+        };
+        Task::batch([Self::show(), link, self.tray_asks()])
     }
 
     /// Closing hides the window in the notification area, the node still running and the wallet locking as it
@@ -761,6 +773,9 @@ impl App {
                 | Message::Done(_)
                 | Message::Opened(_)
                 | Message::Paid(..)
+                | Message::Site(site::Step::Read(..) | site::Step::Answered(..))
+                // A page's link comes this way too, and would keep a wallet nobody is at open.
+                | Message::Tray(_)
         );
         if !answer {
             self.touched = std::time::Instant::now();
@@ -892,8 +907,8 @@ impl App {
             Message::Ready(Ok(())) if !self.runs() => return self.begin(),
             Message::Ended => return self.ended(),
             Message::Close(window) => return self.close(window),
-            Message::Tray(Some(tray::Asked::Open)) => return Task::batch([Self::show(), self.tray_asks()]),
-            Message::Tray(Some(tray::Asked::Quit)) => return self.quit(),
+            Message::Tray(Some(asked)) => return self.called(asked),
+            Message::Site(step) => return self.site_step(step),
             Message::Watch if self.node.0.is_some() => {
                 self.watch_node();
                 return watch();
@@ -1001,7 +1016,7 @@ impl App {
             }
             Message::Topic(topic) => self.topic = topic,
             Message::Reveal => self.revealed = !self.revealed,
-            Message::Calls(ref calls) => self.calls.clone_from(calls),
+            Message::Calls(ref calls) => self.calls(calls),
             Message::Forgot => {
                 (self.screen, self.new, self.forgot) = (Screen::Restore, false, true);
                 self.clear();
@@ -1077,6 +1092,14 @@ impl App {
         self.touched.elapsed() >= std::time::Duration::from_mins(self.kept.idle)
     }
 
+    /// Takes note of the calls the wallet program answers; with those a site's link needs, this copy takes the links.
+    fn calls(&mut self, calls: &[String]) {
+        self.calls = calls.to_vec();
+        if self.can("login") {
+            site::register(&self.folder);
+        }
+    }
+
     /// Whether the wallet program answers `call`.
     fn can(&self, call: &str) -> bool {
         self.calls.iter().any(|known| known == call)
@@ -1140,7 +1163,7 @@ impl App {
         (self.payment, self.paid, self.priced) = ((Payment::default(), 0), None, None);
         (self.older, self.moves.0, self.fresh) = (None, 0, (false, false));
         (self.activity, self.arriving) = ((Vec::new(), Shown::All, None), Vec::new());
-        self.sent = (String::new(), None);
+        (self.sent, self.site) = ((String::new(), None), None);
         self.screen = Screen::Locked;
         self.clear();
         let Some(service) = self.service.clone() else { return Task::none() };
@@ -2301,8 +2324,19 @@ impl App {
         }
     }
 
-    /// The dialog over the screen, if one is open.
+    /// The dialog over the screen, if one is open: a site's request is above any other.
     fn dialog(&self) -> Option<Element<'_, Message>> {
+        self.site.as_ref().map_or_else(|| self.own_dialog(), |site| Some(self.site_asking(site)))
+    }
+
+    /// Whether the person is at a payment, or in a dialog of the app's own.
+    fn at_hand(&self) -> bool {
+        let typed = self.forming() && self.fields.iter().any(|field| !field.0.is_empty());
+        typed || matches!(self.screen, Screen::Sending | Screen::Failed) || self.own_dialog().is_some()
+    }
+
+    /// The app's own dialog, if one is open.
+    fn own_dialog(&self) -> Option<Element<'_, Message>> {
         let relay = self.relay.asking.as_ref().filter(|_| self.screen == Screen::Relay);
         Some(match (relay, self.editing) {
             (Some(on), _) => self.relay_asking(on),
@@ -3245,14 +3279,21 @@ fn choice<'a>(chosen: bool, new: bool, title: &'static str, line: &'static str) 
 
 /// A labelled field, hidden as typed if `secret`, whose Enter goes on.
 fn entry<'a>(label: &str, at: usize, value: &Secret, secret: bool) -> Element<'a, Message> {
+    labelled(label, value, move |typed| Message::Typed(at, typed), Message::Next, |field| field.secure(secret))
+}
+
+/// A labelled field: what typing in it says, what Enter does, and what `made` makes of it beside.
+fn labelled<'a>(
+    label: &str,
+    value: &Secret,
+    typed: impl Fn(Secret) -> Message + 'a,
+    enter: Message,
+    made: impl FnOnce(iced::widget::TextInput<'a, Message>) -> iced::widget::TextInput<'a, Message>,
+) -> Element<'a, Message> {
+    let field = text_input("", &value.0).on_input(move |text| typed(Secret(text))).on_submit(enter);
     column![
         text(label.to_uppercase()).font(style::MONO).size(11).color(style::now().dim),
-        text_input("", &value.0)
-            .secure(secret)
-            .on_input(move |typed| Message::Typed(at, Secret(typed)))
-            .on_submit(Message::Next)
-            .style(style::field)
-            .padding([10, 14]),
+        made(field).style(style::field).padding([10, 14]),
     ]
     .spacing(8)
     .into()
@@ -3361,6 +3402,7 @@ mod tests {
             editing: None,
             another: (false, false),
             asides: Vec::new(),
+            site: None,
             watched: false,
             topic: help::topic(screen),
             before: None,
@@ -3641,9 +3683,8 @@ mod tests {
         let tall: f32 = std::env::var("NULL0Z_TALL").map_or(720.0, |tall| tall.parse().expect("a height"));
         let mut log = std::fs::File::create(steps.with_extension("log")).expect("the log");
         let boot = move || {
-            let mut app = App::at(folder.clone());
-            app.tray = tray::alone(&folder).map(|alone| tray::Tray::new(MARK, 64, alone));
-            app
+            let alone = tray::alone(&folder, None);
+            App::boot(folder.clone(), alone.map(|alone| tray::Tray::new(MARK, 64, alone, None)))
         };
         let program =
             iced::application(boot, App::update, App::view).theme(|_: &App| style::theme()).default_font(style::SANS);
@@ -4172,6 +4213,9 @@ mod tests {
             app.another.0 = true;
             app.calls.push("aside".to_owned());
         }
+        if name.contains("-site-") {
+            app.site = Some(site::tests::drawn(name));
+        }
         if name == "setup-asides" {
             app.asides =
                 vec![("aside-1797580800".to_owned(), 1_797_580_800), ("aside-1795000000".to_owned(), 1_795_000_000)];
@@ -4184,6 +4228,18 @@ mod tests {
         }
         app
     }
+
+    /// What a site asks, over the page it came to.
+    const SITES: [(Screen, &str); 8] = [
+        (Screen::Home, "home-site-login"),
+        (Screen::Home, "home-site-login-new"),
+        (Screen::Locked, "locked-site-login-wrong"),
+        (Screen::Home, "home-site-login-long"),
+        (Screen::Home, "home-site-login-sending"),
+        (Screen::Home, "home-site-login-done"),
+        (Screen::Home, "home-site-login-answered"),
+        (Screen::Home, "home-site-action"),
+    ];
 
     /// Draws each screen, headless, to `target/screens/<screen>-<renderer>.png`, for a person to look at.
     #[test]
@@ -4252,7 +4308,7 @@ mod tests {
         ];
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("screens");
         let _ = std::fs::remove_dir_all(&folder);
-        for (screen, name) in screens {
+        for (screen, name) in screens.into_iter().chain(SITES) {
             let app = posed(screen, name);
             let settings = settings();
             let mut drawn = iced_test::Simulator::with_size(settings, (1280.0, 800.0), app.view());
@@ -4276,6 +4332,7 @@ mod tests {
             (Screen::Settings, "settings-changing"),
             (Screen::Settings, "settings-another"),
             (Screen::Setup, "setup-asides"),
+            (Screen::Home, "home-site-login"),
         ] {
             let mut app = posed(screen, name);
             app.look.dark = false;

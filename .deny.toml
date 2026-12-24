@@ -8,6 +8,7 @@ allow = [
     "MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib",  # the coin's list, less CC0, which no crate here uses
     "BSD-2-Clause",  # arrayref, under tiny-skia, the software renderer
     "BSL-1.0",  # clipboard-win and error-code, Windows' clipboard
+    "CDLA-Permissive-2.0",  # webpki-roots, Mozilla's list of authorities: data, not code
 ]
 
 [bans]

@@ -12,6 +12,8 @@ Issues and pull requests go to [null0z-protocol/null0z](https://github.com/null0
   so the app keeps no key. It asks for the passphrase again for each payment.
 - Send, Receive, Move between the private and the public balance, and Activity; running a node, mining
   and running a relay.
+- Signs in to a site, or approves what a site asks, from the site's `nlz:` link. On Windows the app notes itself as the
+  program that opens such links, for the current user.
 
 ## Building
 
