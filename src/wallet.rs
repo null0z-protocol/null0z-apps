@@ -3,6 +3,8 @@
 //! sealed it is `wallet serve`, a process of its own that keeps what reading the wallet takes and makes the spend keys
 //! for each payment alone, so this one holds no key.
 
+use crate::people::stopped;
+use crate::words::{said, word};
 use rpc::Json;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -258,6 +260,21 @@ pub enum Value<'a> {
     Number(u64),
     /// `true`.
     Yes,
+    /// An object, as [`object`] writes it.
+    Json(&'a str),
+    /// The people one payment pays.
+    People(&'a [Payee]),
+}
+
+/// A person a payment pays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Payee {
+    /// Their address.
+    pub to: String,
+    /// How much, in units.
+    pub amount: u64,
+    /// What they alone read with it.
+    pub memo: String,
 }
 
 /// The services started, so each has a number of its own.
@@ -345,20 +362,22 @@ impl Service {
         }
         let size: usize = fields
             .iter()
-            .map(|(key, value)| key.len() + 8 + if let Value::Text(text) = value { 6 * text.len() } else { 24 })
+            .map(|(key, value)| {
+                let text = match value {
+                    Value::Text(text) => 6 * text.len(),
+                    Value::Json(json) => json.len(),
+                    Value::People(people) => people.iter().map(|one| 6 * (one.to.len() + one.memo.len()) + 64).sum(),
+                    Value::Number(_) | Value::Yes => 24,
+                };
+                key.len() + 8 + text
+            })
             .sum();
         // Made at its size, so writing it leaves no smaller copy behind.
         let mut line = Secret(String::with_capacity(size + call.len() + 48));
         let _ = write!(line.0, r#"{{"id":{id},"call":"{call}""#);
         for (key, value) in fields {
             let _ = write!(line.0, r#","{key}":"#);
-            match value {
-                Value::Text(text) => quoted(&mut line.0, text),
-                Value::Number(number) => {
-                    let _ = write!(line.0, "{number}");
-                }
-                Value::Yes => line.0.push_str("true"),
-            }
+            written(&mut line.0, value);
         }
         line.0.push_str("}\n");
         let (to, answered) = mpsc::channel();
@@ -439,9 +458,47 @@ fn answer(json: Json) -> Answer {
 /// one here types.
 fn plain(message: String) -> String {
     if message.starts_with("too little in the newest pool") {
-        return crate::words::word("send.error.pools").to_owned();
+        return word("send.error.pools").to_owned();
     }
     message
+}
+
+/// Writes `value` into `line` as JSON.
+fn written(line: &mut String, value: &Value) {
+    match value {
+        Value::Text(text) => quoted(line, text),
+        Value::Number(number) => {
+            let _ = write!(line, "{number}");
+        }
+        Value::Yes => line.push_str("true"),
+        Value::Json(json) => line.push_str(json),
+        Value::People(people) => listed(line, people),
+    }
+}
+
+/// `fields` as a JSON object.
+pub fn object(fields: &[(&str, Value)]) -> String {
+    let mut line = String::from("{");
+    for (at, (name, value)) in fields.iter().enumerate() {
+        line.push_str(if at == 0 { "" } else { "," });
+        quoted(&mut line, name);
+        line.push(':');
+        written(&mut line, value);
+    }
+    line + "}"
+}
+
+/// Writes `people` into `line` as the JSON list `send` and `fee` take.
+fn listed(line: &mut String, people: &[Payee]) {
+    line.push('[');
+    for (at, person) in people.iter().enumerate() {
+        line.push_str(if at == 0 { r#"{"to":"# } else { r#",{"to":"# });
+        quoted(line, &person.to);
+        let _ = write!(line, r#","amount":{},"memo":"#, person.amount);
+        quoted(line, &person.memo);
+        line.push('}');
+    }
+    line.push(']');
 }
 
 /// Writes `text` into `line` as a JSON string, escaping in place so no copy is made.
@@ -720,11 +777,14 @@ pub fn change(service: &Service, passphrase: &Secret, new: &Secret) -> Result<()
     service.ask("change-passphrase", &fields).map(|_| ())
 }
 
-/// The fee a payment of `amount` to `to` would pay, or with `shield` a move of it into the private balance.
-/// With `public` the public coins pay: a move into the private balance when `to` is empty, else a payment to `to`
-/// in the open.
-pub fn fee(service: &Service, to: &str, amount: u64, public: bool) -> Result<u64, Refusal> {
-    let amount = ("amount", Value::Number(amount));
+/// The fee a payment to `people` would pay. With `public` the public coins pay its one person: a move into the private
+/// balance when the address is empty, else a payment to it in the open.
+pub fn fee(service: &Service, people: &[Payee], public: bool) -> Result<u64, Refusal> {
+    let [one] = people else {
+        let ok = service.ask("fee", &[("for", Value::Text("send")), ("people", Value::People(people))])?;
+        return ok.get("fee").number().ok_or_else(Refusal::ended);
+    };
+    let (to, amount) = (one.to.as_str(), ("amount", Value::Number(one.amount)));
     let ok = match (public, to.is_empty()) {
         (true, true) => {
             service.ask("fee", &[("for", Value::Text("move")), ("direction", Value::Text("shield")), amount])?
@@ -746,23 +806,28 @@ pub fn move_now(service: &Service, passphrase: &Secret) -> Result<(), Refusal> {
     service.ask("move", &fields).map(|_| ())
 }
 
-/// Proves and sends a payment of `amount` to `to` with `memo`, from the private balance or, to a public address,
-/// in the open; or with `shield` moves it from the public balance into the private one. Sent by relays, or with
+/// Proves and sends a payment to `people`, from the private balance or, to one public address, in the open; or to an
+/// empty address moves the amount from the public balance into the private one. Sent by relays, or with
 /// `direct` to the node as it is. The passphrase makes the spend keys for this payment alone.
 pub fn pay(
     service: &Service,
     passphrase: &Secret,
-    payment: (&str, u64, &str),
+    people: &[Payee],
     public: bool,
     direct: bool,
 ) -> Result<String, Refusal> {
-    let (to, amount, memo) = payment;
-    let shield = public && to.is_empty();
-    let mut fields = vec![("passphrase", Value::Text(&passphrase.0)), ("amount", Value::Number(amount))];
-    if shield {
-        fields.push(("direction", Value::Text("shield")));
-    } else {
-        fields.extend([("to", Value::Text(to)), ("memo", Value::Text(memo))]);
+    let shield = public && people.iter().all(|one| one.to.is_empty());
+    let mut fields = vec![("passphrase", Value::Text(&passphrase.0))];
+    match people {
+        [one] if shield => {
+            fields.extend([("amount", Value::Number(one.amount)), ("direction", Value::Text("shield"))]);
+        }
+        [one] => fields.extend([
+            ("to", Value::Text(&one.to)),
+            ("amount", Value::Number(one.amount)),
+            ("memo", Value::Text(&one.memo)),
+        ]),
+        _ => fields.push(("people", Value::People(people))),
     }
     if public && !shield {
         fields.push(("from", Value::Text("public")));
@@ -773,10 +838,25 @@ pub fn pay(
     let sent = service.ask(if shield { "move" } else { "send" }, &fields)?;
     // A payment in several transactions stopped part way: those sent stand, and what is left is said with why.
     if let Some(left) = sent.get("left").number() {
-        let why = sent.get("why").text().unwrap_or_default();
-        return Err(Refusal { code: "some".to_owned(), message: format!("{} NLZ not sent: {why}", coins(left)) });
+        let (waits, why) = (sent.get("waits").number().unwrap_or(0), sent.get("why").text().unwrap_or_default());
+        // Nothing is left to send where the last part alone may be on its way: it waits, as a payment in one part does.
+        // And none is sure to have gone where the first part itself may be on its way.
+        let code = match (left, sent.get("txid")) {
+            (0, _) => "waits",
+            (_, Json::Null) => "none",
+            _ => "some",
+        };
+        return Err(Refusal { code: code.to_owned(), message: stopped(people, left, waits, why) });
     }
     Ok(sent.get("txid").text().unwrap_or_default().to_owned())
+}
+
+/// Cancels the public payment `id` names in Activity: the wallet pays one of its coins back to itself, sent by relays
+/// or with `direct` to the node as it is. Of the two, the first that a block takes stands.
+pub fn cancel(service: &Service, passphrase: &Secret, id: &str, direct: bool) -> Result<(), Refusal> {
+    let mut fields = vec![("passphrase", Value::Text(&passphrase.0)), ("payment", Value::Text(id))];
+    fields.extend(direct.then_some(("direct", Value::Yes)));
+    service.ask("cancel", &fields).map(|_| ())
 }
 
 /// The most transactions one opening of the wallet moves older coins with.
@@ -857,8 +937,11 @@ pub fn public(address: &str) -> bool {
 pub struct Entry {
     /// The wallet's name for it: for a payment, its transaction's ID.
     pub id: String,
-    /// What it was, as a name in the words file: `activity.kind.sent`, `.received` or `.mined`.
+    /// What it was, as a name in the words file: `activity.kind.sent`, `.received` or `.mined`, or of a token or an NFT
+    /// `activity.item.bought` and the like.
     pub kind: &'static str,
+    /// The token or the NFT it was about, if one.
+    pub thing: Option<Thing>,
     /// Its amount in units.
     pub amount: u64,
     /// Whether it came in.
@@ -871,13 +954,56 @@ pub struct Entry {
     pub memo: String,
     /// The relays that confirmed it while no block holds it, if the wallet says.
     pub relays: Option<Relays>,
+    /// Whether it can be cancelled, or was.
+    pub cancel: Cancel,
+}
+
+/// A token's coins or an NFT as a line of Activity names it: by its number and its issuer. Of what its maker wrote only a
+/// token's name is there, and never without the issuer's address, since anyone can name a token NLZ.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thing {
+    /// Of an NFT its number, if its data has one.
+    pub number: Option<u64>,
+    /// Of a token how much, and its name.
+    pub token: Option<(String, String)>,
+    /// Who issued it.
+    pub issuer: String,
+    /// What was asked for it, in units, or 0.
+    pub price: u64,
+}
+
+/// How far a public payment is cancelled ([`cancel`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cancel {
+    /// Not at all, and it cannot be now.
+    #[default]
+    No,
+    /// Not yet, and it can be.
+    Can,
+    /// Asked for, and no block holds the payment or its cancel yet.
+    Waits,
+    /// A block holds the cancel: the payment can be mined no longer.
+    Done,
 }
 
 impl Entry {
     /// Whether what came in is in the public balance: a coin there goes by its transaction's ID and its place in it,
-    /// `<txid>:<place>`, a private one by a number; and the relays confirm public payments alone.
+    /// `<txid>:<place>`, a private one by a number; the relays confirm public payments alone, and tokens, NFTs
+    /// and what a contract pays are public.
     pub fn to_public(&self) -> bool {
-        self.came && (self.relays.is_some() || self.id.contains(':'))
+        let call = self.kind == "activity.kind.call";
+        self.came && (self.relays.is_some() || self.id.contains(':') || self.thing.is_some() || call)
+    }
+
+    /// What it was, in the app's words.
+    pub fn title(&self) -> String {
+        let Some(thing) = &self.thing else { return word(self.kind).to_owned() };
+        let what = match (&thing.token, thing.number) {
+            (Some(_), _) => word("activity.thing.token").to_owned(),
+            (None, Some(number)) => said("activity.thing.nft", &[("number", &number.to_string())]),
+            (None, None) => word("activity.thing.one").to_owned(),
+        };
+        said(self.kind, &[("thing", &what)])
     }
 }
 
@@ -905,13 +1031,52 @@ fn arriving(json: &Json) -> Option<Vec<Entry>> {
         let (id, amount, relays) = (item.get("txid").text()?.to_owned(), item.get("amount").number()?, relays(item));
         let came = !matches!(item.get("sent"), Json::Bool(true));
         let kind = if came { "activity.kind.received" } else { "activity.kind.sent_public" };
-        Some(Entry { id, kind, amount, came, block: None, mined: false, memo: String::new(), relays })
+        Some(Entry {
+            id,
+            kind,
+            thing: None,
+            amount,
+            came,
+            block: None,
+            mined: false,
+            memo: String::new(),
+            relays,
+            cancel: Cancel::No,
+        })
     };
     Some(items.iter().filter_map(entry).collect())
 }
 
-/// Activity, newest first: the service's `activity`, but for payments the chain dropped. A payment to the wallet's
-/// own public address `home` is a move to public.
+/// What became of a token or an NFT, as a name in the words file.
+#[rustfmt::skip]
+fn did(became: &str) -> &'static str {
+    match became {
+        "came"    => "activity.item.came",
+        "made"    => "activity.item.made",
+        "bought"  => "activity.item.bought",
+        "given"   => "activity.item.given",
+        "offered" => "activity.item.offered",
+        "sold"    => "activity.item.sold",
+        "back"    => "activity.item.back",
+        "gone"    => "activity.item.gone",
+        // A word of a later wallet: the line and its amount are shown all the same.
+        _         => "activity.item.changed",
+    }
+}
+
+/// The token or the NFT of an `item` line.
+pub fn thing(item: &Json) -> Thing {
+    let (token, text) = (item.get("token"), |json: &Json| json.text().map(str::to_owned));
+    Thing {
+        number: item.get("nft").get("number").number(),
+        token: text(token.get("amount")).zip(text(token.get("name"))),
+        issuer: text(item.get("issuer")).unwrap_or_default(),
+        price: item.get("price").number().unwrap_or(0),
+    }
+}
+
+/// Activity, newest first: the service's `activity`, but for payments the chain dropped and nothing cancelled. A
+/// payment to the wallet's own public address `home` is a move to public.
 pub fn activity(service: &Service, home: &str) -> Result<Vec<Entry>, Refusal> {
     let ok = service.ask("activity", &[("from", Value::Number(0)), ("count", Value::Number(200))])?;
     Ok(entries(&ok, home))
@@ -921,9 +1086,14 @@ pub fn activity(service: &Service, home: &str) -> Result<Vec<Entry>, Refusal> {
 pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
     let Json::List(items) = ok.get("items") else { return Vec::new() };
     let entry = |item: &Json| {
+        let units = |key| item.get(key).number().unwrap_or(0);
+        let became = item.get("did").text().unwrap_or_default();
         let (kind, came) = match item.get("kind").text()? {
+            "item" => (did(became), units("got") > 0 || became == "came" && units("amount") == 0),
             "received" => ("activity.kind.received", true),
             "mined" => ("activity.kind.mined", true),
+            "call" if became == "refused" => ("activity.kind.call_refused", false),
+            "call" => ("activity.kind.call", units("got") > 0),
             "sent" => ("activity.kind.sent", false),
             "moved" => ("activity.kind.moved", false),
             "shielded" => ("activity.kind.shielded", false),
@@ -932,21 +1102,37 @@ pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
             _ => return None,
         };
         let state = item.get("state").text()?;
-        (state != "dropped").then(|| Entry {
-            id: item.get("id").text().unwrap_or_default().to_owned(),
+        let id = item.get("id").text().unwrap_or_default();
+        let cancel = match (state, item.get("cancel")) {
+            ("dropped", _) if matches!(item.get("cancelled"), Json::Bool(true)) => Cancel::Done,
+            // A second thing of one transaction, `<txid>-1`: the first line cancels it.
+            _ if id.contains('-') => Cancel::No,
+            ("waiting", Json::Bool(true)) => Cancel::Can,
+            ("waiting", Json::Bool(false)) => Cancel::Waits,
+            _ => Cancel::No,
+        };
+        (state != "dropped" || cancel == Cancel::Done).then(|| Entry {
+            id: id.to_owned(),
             kind,
-            // A move between the wallet's own pools costs it the fee alone.
-            amount: item.get(if kind == "activity.kind.moved" { "fee" } else { "amount" }).number().unwrap_or(0),
+            thing: kind.starts_with("activity.item.").then(|| thing(item)),
+            amount: match kind {
+                // A move between the wallet's own pools costs it the fee alone, and so does an NFT given away.
+                "activity.kind.moved" => units("fee"),
+                _ if units("got") > 0 => units("got"),
+                _ if units("amount") == 0 => units("fee"),
+                _ => units("amount"),
+            },
             came,
             block: item.get("height").number(),
             mined: state == "mined",
             memo: item.get("memo").text().unwrap_or_default().to_owned(),
             relays: relays(item).filter(|_| state == "waiting"),
+            cancel,
         })
     };
     let mut entries: Vec<Entry> = items.iter().filter_map(entry).collect();
     // What is in no block yet comes first, wherever the wallet lists it.
-    entries.sort_by_key(|entry| entry.block.is_some());
+    entries.sort_by_key(|entry| entry.block.is_some() || entry.cancel == Cancel::Done);
     entries
 }
 
@@ -1081,9 +1267,14 @@ mod tests {
             {"kind":"sent","id":"ab","amount":250000000,"fee":1000,"height":null,"memo":"","state":"waiting","to":"9f2c"},
             {"kind":"unshielded","id":"cd","amount":50000000,"fee":1000,"height":40,"memo":"","state":"mined","to":"tnlz1home"},
             {"kind":"sent","id":"ef","amount":300000000,"fee":1000,"height":10,"memo":"","state":"dropped","to":"9f2c"},
+            {"kind":"sent_public","id":"9a","amount":60000000,"fee":500,"height":null,"memo":"","state":"waiting","to":"tnlz1shop","cancel":true},
+            {"kind":"sent_public","id":"9b","amount":60000001,"fee":500,"height":null,"memo":"","state":"waiting","to":"tnlz1shop","cancel":false},
             {"kind":"mined","id":"reward-35","amount":2327500000,"fee":0,"height":35,"memo":"","state":"waiting","ripens_at":56},
             {"kind":"received","id":"12","amount":100000000,"fee":0,"height":31,"memo":"Rent, December","state":"mined"},
             {"kind":"sent_public","id":"56","amount":700000000,"fee":1000,"height":29,"memo":"","state":"mined","to":"tnlz1shop"},
+            {"kind":"sent_public","id":"9c","amount":60000002,"fee":500,"height":null,"memo":"","state":"dropped","to":"tnlz1shop","cancelled":true},
+            {"kind":"sent_public","id":"9e","amount":60000004,"fee":500,"height":null,"memo":"","state":"dropped","to":"tnlz1shop"},
+            {"kind":"shielded","id":"9d","amount":60000003,"fee":500,"height":null,"memo":"","state":"dropped"},
             {"kind":"received","id":"78:1","amount":200000000,"fee":0,"height":28,"memo":"","state":"mined"},
             {"kind":"moved","id":"34","amount":99999000,"fee":1000,"height":30,"memo":"","state":"mined"}]}"#,
         )
@@ -1094,20 +1285,46 @@ mod tests {
             shown,
             [
                 ("activity.kind.sent", 250_000_000, None, false),
+                ("activity.kind.sent_public", 60_000_000, None, false),
+                ("activity.kind.sent_public", 60_000_001, None, false),
                 ("activity.kind.unshielded", 50_000_000, Some(40), true),
                 ("activity.kind.mined", 2_327_500_000, Some(35), false),
                 ("activity.kind.received", 100_000_000, Some(31), true),
                 ("activity.kind.sent_public", 700_000_000, Some(29), true),
+                ("activity.kind.sent_public", 60_000_002, None, false),
                 ("activity.kind.received", 200_000_000, Some(28), true),
                 ("activity.kind.moved", 1_000, Some(30), true),
             ]
         );
-        assert_eq!(entries[3].memo, "Rent, December");
+        let cancel: Vec<Cancel> = entries.iter().map(|entry| entry.cancel).filter(|is| *is != Cancel::No).collect();
+        assert_eq!(cancel, [Cancel::Can, Cancel::Waits, Cancel::Done], "one that nothing cancelled is left out");
+        assert_eq!(entries[5].memo, "Rent, December");
         let public: Vec<_> = entries.iter().map(Entry::to_public).collect();
         assert_eq!(
             public,
-            [false, false, false, false, false, true, false],
+            [false, false, false, false, false, false, false, false, true, false],
             "which of them came to the public balance"
+        );
+    }
+
+    #[test]
+    fn a_call_to_a_contract_has_a_line() {
+        let ok = rpc::parse(
+            r#"{"items":[
+            {"kind":"call","did":"called","id":"ab","amount":250000000,"got":0,"fee":5000,"price":0,"height":40,"memo":"","state":"mined","with":"tnlz1c"},
+            {"kind":"call","did":"called","id":"cd","amount":0,"got":70000000,"fee":5000,"price":0,"height":41,"memo":"","state":"mined","with":"tnlz1c"},
+            {"kind":"call","did":"refused","id":"ef","amount":0,"got":0,"fee":5000,"price":0,"height":42,"memo":"","state":"mined","with":"tnlz1c"}]}"#,
+        )
+        .expect("JSON");
+        let entries = entries(&ok, "tnlz1home");
+        let shown: Vec<_> = entries.iter().map(|entry| (entry.title(), entry.amount, entry.to_public())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("Called a contract".to_owned(), 250_000_000, false),
+                ("Called a contract".to_owned(), 70_000_000, true),
+                ("Refused by a contract".to_owned(), 5_000, false),
+            ]
         );
     }
 
@@ -1123,6 +1340,14 @@ mod tests {
             rpc::parse(r#"{"id":3,"error":{"code":"relays","message":"relays: fewer than three"}}"#).expect("JSON"),
         );
         assert!(answered.is_err_and(|refusal| refusal.code == "relays"));
+        let person = |to: &str, amount, memo: &str| Payee { to: to.to_owned(), amount, memo: memo.to_owned() };
+        let mut line = String::new();
+        listed(&mut line, &[person("a", 5, "two \"words\"\nand a line"), person("b", 7, "")]);
+        let read = rpc::parse(&line).expect("JSON");
+        let Json::List(people) = &read else { panic!("a list") };
+        let read: Vec<_> = people.iter().map(|one| (one.get("to").text(), one.get("amount").number())).collect();
+        assert_eq!(read, [(Some("a"), Some(5)), (Some("b"), Some(7))]);
+        assert_eq!(people[0].get("memo").text(), Some("two \"words\"\nand a line"));
         let answered = answer(rpc::parse(r#"{"id":3,"ok":{"fee":2000}}"#).expect("JSON"));
         assert_eq!(answered.ok().and_then(|ok| ok.get("fee").number()), Some(2000));
     }

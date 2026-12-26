@@ -93,8 +93,8 @@ final class Wallet {
     }
 
     /**
-     * Asks `call` with `fields`, a name then a value each: a String, a Long, or a char[] for a secret, which is
-     * wiped here. The whole request is written from one array, wiped after; one with a secret is padded with
+     * Asks `call` with `fields`, a name then a value each: a String, a Long, a Boolean, a
+     * JSONObject, the Payee[] one payment pays, or a char[] for a secret, which is wiped here. The whole request is written from one array, wiped after; one with a secret is padded with
      * spaces to `BUFFER`, so that array is the only copy of it in the app.
      */
     void ask(String call, Heard to, Object... fields) {
@@ -107,6 +107,12 @@ final class Wallet {
         boolean secret = false;
         for (Object field : fields) {
             secret |= field instanceof char[];
+            if (field instanceof Payee[]) {
+                for (Payee one : (Payee[]) field) {
+                    size += 64 + 6 * (one.to.length() + one.memo.length());
+                }
+                continue;
+            }
             size += 8 + 6 * (field instanceof char[] ? ((char[]) field).length : String.valueOf(field).length());
         }
         Line line = new Line(secret ? Math.max(size, BUFFER + 1) : size);
@@ -114,8 +120,19 @@ final class Wallet {
         for (int at = 0; at < fields.length; at += 2) {
             line.plain(",\"" + fields[at] + "\":");
             Object value = fields[at + 1];
-            if (value instanceof Long) {
+            if (value instanceof Long || value instanceof Boolean || value instanceof JSONObject) {
                 line.plain(value.toString());
+            } else if (value instanceof Payee[]) {
+                String between = "[";
+                for (Payee one : (Payee[]) value) {
+                    line.plain(between + "{\"to\":");
+                    line.quoted(one.to.toCharArray());
+                    line.plain(",\"amount\":" + one.units + ",\"memo\":");
+                    line.quoted(one.memo.toCharArray());
+                    line.plain("}");
+                    between = ",";
+                }
+                line.plain("]");
             } else if (value instanceof char[]) {
                 line.quoted((char[]) value);
                 Arrays.fill((char[]) value, '\0');

@@ -7,6 +7,7 @@ The Null0z wallet for phones: Android 9 and later, 64-bit ARM.
 - The first run makes or restores a wallet and seals its 24 words under a passphrase. The passphrase opens the
   wallet, and is asked for again for each payment and each request from a site.
 - Send, Receive, Move between the private and the public balance, and Activity.
+- Lists tokens and NFTs, and gives, sells and buys them; follows private contracts, pays into them and calls them.
 - A site can ask the wallet to sign in or to approve something, by a link on the phone or a code scanned from
   another screen. The wallet says which site asks and what for.
 - It runs the coin's `wallet` program, packed as `libwallet.so`, and asks it in JSON lines, so the app itself holds

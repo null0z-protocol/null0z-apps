@@ -105,8 +105,8 @@ impl App {
         Some(date(now.saturating_add(wait)))
     }
 
-    /// An amount of the relay's, hidden where amounts are.
-    fn nlz(&self, units: u64) -> String {
+    /// An amount in NLZ, hidden where amounts are.
+    pub fn nlz(&self, units: u64) -> String {
         format!("{} {}", self.amount(wallet::coins(units)), word("unit.nlz"))
     }
 

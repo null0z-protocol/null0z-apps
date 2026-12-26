@@ -36,9 +36,12 @@ rm -rf $SRC; mkdir -p $SRC
 # REV names the commit; the release the network's nodes run is the one to name.
 (cd $COIN && git archive ${REV:-HEAD}) | tar -x -C $SRC
 cd $SRC
+# The program is stripped after the build, on the copy below.
+export CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
 cargo build --release --locked --offline --target ${R}-linux-android -p wallet \
   --features wallet/public-test-network --target-dir $(cygpath -m $T/target-aes)
 mkdir -p $HERE/lib/$D
 cp $T/target-aes/${R}-linux-android/release/wallet $HERE/lib/$D/libwallet.so
+$B/bin/llvm-strip.exe $(cygpath -m $HERE/lib/$D/libwallet.so)
 (cd $COIN && git log -1 --format='wallet built from the coin at %h' ${REV:-HEAD}) > $HERE/lib/built-from
 cat $HERE/lib/built-from

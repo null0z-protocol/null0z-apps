@@ -6,6 +6,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -36,8 +37,10 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -70,28 +73,33 @@ public final class Main extends Activity {
     private static final long COIN = 100_000_000L;
     /** How long the app may be out of sight, in milliseconds, before it locks the wallet when it is back. */
     private static final long AWAY = 60_000;
+    /** How long, in milliseconds, a wallet behind the site's node has to catch up with it: a request lasts 2 minutes. */
+    private static final long CATCH = 45_000;
     /** The refusals that come before a payment leaves the phone. */
-    private static final java.util.List<String> BEFORE =
-        Arrays.asList("passphrase", "unread", "funds", "moving", "address", "amount", "memo", "processor");
+    private static final List<String> BEFORE =
+        Arrays.asList("passphrase", "unread", "funds", "moving", "address", "amount", "memo", "processor",
+            "people", "item", "offer", "gone", "place");
     /** The bar's five, in order: the word and the icon of each. */
     private static final String[] TABS = {"nav.home", "nav.send", "nav.receive", "nav.move", "nav.activity"};
+    /** The place in the bar of a screen that is none of the five. */
+    static final int OFF = TABS.length;
     private static final int[] ICONS =
         {R.drawable.ic_home, R.drawable.ic_up, R.drawable.ic_down, R.drawable.ic_swap, R.drawable.ic_list};
 
     private final Map<String, String> words = new HashMap<>();
-    private Wallet wallet;
+    Wallet wallet;
     /** The screen's parts: what scrolls, and what stays at the bottom (the buttons of a first-run page). */
-    private LinearLayout page, foot;
+    LinearLayout page, foot;
     /** The bar of five, shown while the wallet is open and the keyboard is not. */
     private View bar;
-    private TextView error;
+    TextView error;
     /** The chain's state as the wallet last said it (`up_to_date`, `catching_up`, `unreachable`) and its block. */
     private String state = "catching_up";
     private long block = -1;
     /** Which screen reads the wallet again when the chain moves; null when none does. */
-    private Runnable again;
+    Runnable again;
     /** Where the phone's Back goes from the screen that shows; null where it leaves the app. */
-    private Runnable back;
+    Runnable back;
     /** Under a payment being made: which of its transactions is being proven, once there is more than one. */
     private TextView part;
     /** The transactions of the payment being made proven so far. */
@@ -654,18 +662,58 @@ public final class Main extends Activity {
             return;
         }
         asking = link;
-        // What comes back for a request no longer on screen is passed over.
+        asks(link, login, here, null, 0);
+    }
+
+    /**
+     * Has the wallet say what `link` asks. Where a transaction goes with it the site's `draft` of that is fetched, and
+     * the wallet compares it before anything is shown: again every two seconds `until` a wallet behind the site's node
+     * had time to read its blocks, as one is after a while in the background. What comes back for a request no longer
+     * on screen is passed over.
+     */
+    private void asks(String link, boolean login, boolean here, String draft, long until) {
         wallet.ask(login ? "login-ask" : "action-ask", (ok, code, message) -> {
-            if (link.equals(asking) && ok == null) {
-                answered(login, "", refused(code, message), WARN, here);
-            } else if (link.equals(asking)) {
-                asked(link, login, here, ok);
+            if (!link.equals(asking)) {
+                return;
             }
-        }, "link", link);
+            if (ok == null && "behind".equals(code) && SystemClock.elapsedRealtime() < until) {
+                page.postDelayed(() -> {
+                    if (link.equals(asking)) {
+                        asks(link, login, here, draft, until);
+                    }
+                }, 2000);
+            } else if (ok == null) {
+                answered(login, "", refused(code, message), WARN, here, null);
+            } else if (draft != null || !ok.has("draft")) {
+                asked(link, login, here, ok, draft);
+            } else {
+                new Thread(() -> {
+                    Site drafted = Site.ask(ok.optString("draft"), null, true);
+                    runOnUiThread(() -> {
+                        if (link.equals(asking) && drafted.status == 200) {
+                            asks(link, login, here, drafted.text, SystemClock.elapsedRealtime() + CATCH);
+                        } else if (link.equals(asking)) {
+                            answered(login, "", word("site.silent"), WARN, here, null);
+                        }
+                    });
+                }).start();
+            }
+        }, with(draft, "link", link));
+    }
+
+    /** The fields of a call about an action: with the site's `draft`, if one goes with it. */
+    private static Object[] with(String draft, Object... fields) {
+        if (draft == null) {
+            return fields;
+        }
+        Object[] all = Arrays.copyOf(fields, fields.length + 2);
+        all[fields.length] = "draft";
+        all[fields.length + 1] = draft;
+        return all;
     }
 
     /** The request `ok` tells, and the passphrase that answers it. */
-    private void asked(String link, boolean login, boolean here, JSONObject ok) {
+    private void asked(String link, boolean login, boolean here, JSONObject ok, String draft) {
         frame(-1);
         asking = link;
         back = () -> leave(here);
@@ -683,6 +731,16 @@ public final class Main extends Activity {
         JSONObject address = ok.optJSONObject("address");
         page.addView(address == null ? text(word(shut ? "site.address.either" : "site.address.new"), 15, INK)
             : mono(address.optString("short"), 14, INK), gap(6));
+        JSONArray tokens = ok.optJSONArray("tokens");
+        for (int at = 0; tokens != null && at < tokens.length(); at++) {
+            JSONObject token = tokens.optJSONObject(at), issuer = token.optJSONObject("issuer");
+            if (at == 0) {
+                page.addView(cap("site.tokens"), gap(20));
+            }
+            String marks = token.optString("marks");
+            page.addView(text(token.optString("name") + (marks.isEmpty() ? "" : ", " + marks), 15, INK), gap(6));
+            page.addView(mono(issuer == null ? "" : issuer.optString("short"), 14, MUTED), gap(2));
+        }
         TextView yourself = text(word("site.yourself"), 16, HEAD);
         yourself.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         page.addView(yourself, gap(24));
@@ -710,28 +768,71 @@ public final class Main extends Activity {
                     back = () -> leave(here);
                     wrong(word("send.passphrase.wrong"));
                 } else if (signed == null) {
-                    answered(login, site, refused(code, message), WARN, here);
+                    answered(login, site, refused(code, message), WARN, here, null);
+                } else if (draft != null) {
+                    carry(link, site, here, signed, null);
                 } else {
                     new Thread(() -> {
-                        int status = Site.post(signed.optString("to"), signed.optString("answer"));
-                        runOnUiThread(() -> replied(link, login, site, here, status, signed.optString("marks")));
+                        int status = Site.send(signed.optString("to"), signed.optString("answer"));
+                        String done = word("site.done");
+                        String marks = signed.optString("marks");
+                        runOnUiThread(() -> replied(link, site, here, status == 200 ? done : null, marks, status, null));
                     }).start();
                 }
-            }, "link", link, "passphrase", taken(typed));
+            }, with(draft, "link", link, "passphrase", taken(typed)));
         });
         buttons(no, yes);
     }
 
-    /** What the site replied to `link`: told in passing if its request left the screen meanwhile, or the answer was
-     *  taken from an app on this phone, which the wallet then goes behind. One read from a screen could be answered
-     *  by whoever saw it, so the numbers of this wallet's answer are shown for the person to find on the site. */
-    private void replied(String link, boolean login, String site, boolean here, int status, String marks) {
-        String said = word(status == 200 ? "site.done"
-            : status == 409 ? "site.answered" : status == 403 ? "site.refused" : "site.silent");
+    /**
+     * Takes an approval that goes with a transaction on: the site is sent the answer in `signed`, unless it brought the
+     * `transaction` already, and the wallet sends that, if it is the one approved. What has not left the wallet can be
+     * tried again without the passphrase.
+     */
+    private void carry(String link, String site, boolean here, JSONObject signed, String transaction) {
+        if (transaction == null) {
+            new Thread(() -> {
+                Site reply = Site.ask(signed.optString("to"), signed.optString("answer"), true);
+                runOnUiThread(() -> {
+                    if (reply.brought() != null) {
+                        carry(link, site, here, signed, reply.brought());
+                    } else {
+                        // The site gives a reply that was lost again.
+                        Runnable again = reply.status == 0 ? () -> carry(link, site, here, signed, null) : null;
+                        replied(link, site, here, null, "", reply.status, again);
+                    }
+                });
+            }).start();
+            return;
+        }
+        wallet.ask("action-send", (ok, code, message) -> {
+            if (ok != null) {
+                replied(link, site, here, word("site.action.sent"), signed.optString("marks"), 200, null);
+                return;
+            }
+            // Not once it may have left, nor one that is not what was approved, nor in a wallet locked or stopped.
+            boolean left = !Arrays.asList("waits", "draft", "locked", "ended").contains(code);
+            String why = !left ? refused(code, message)
+                : word(!"relays".equals(code) ? "site.unsent"
+                    : message.startsWith("relays: no first relay") ? "failed.busy.lead" : "failed.relays.lead");
+            told(link, site, why, here, left ? () -> carry(link, site, here, signed, transaction) : null);
+        }, "transaction", transaction);
+    }
+
+    /** What the site replied to `link`, `done` if it took the answer. One taken from an app on this phone is told in
+     *  passing, and the wallet then goes behind that app. One read from a screen could be answered by whoever saw it,
+     *  so the numbers of this wallet's answer are shown for the person to find on the site. */
+    private void replied(String link, String site, boolean here, String done, String marks, int status, Runnable again) {
+        if (done == null) {
+            String why = again != null ? "site.lost" : status == 409 ? "site.answered"
+                : status == 403 ? "site.refused" : status == Site.LATER ? "site.later" : "site.silent";
+            told(link, site, word(why), here, again);
+            return;
+        }
         boolean shown = link.equals(asking);
-        if (shown && !(status == 200 && here)) {
-            answered(login, site, said, status == 200 ? INK : WARN, here);
-            if (status == 200 && !marks.isEmpty()) {
+        if (shown && !here) {
+            answered(link.startsWith("nlz:login?"), site, done, INK, here, null);
+            if (!marks.isEmpty()) {
                 for (TextView line : new TextView[] {text(word("phone.site.marks"), 15, MUTED), mono(marks, 24, HEAD)}) {
                     line.setGravity(Gravity.CENTER);
                     page.addView(line, page.getChildCount() - 1, gap(20));
@@ -739,7 +840,7 @@ public final class Main extends Activity {
             }
             return;
         }
-        Toast.makeText(this, said, Toast.LENGTH_LONG).show();
+        Toast.makeText(this, done, Toast.LENGTH_LONG).show();
         if (shown) {
             leave(true);
         }
@@ -753,8 +854,22 @@ public final class Main extends Activity {
         }
     }
 
-    /** How a request ended. */
-    private void answered(boolean login, String site, String said, int colour, boolean here) {
+    /** What went wrong with the answer to `link`: in passing, if its request left the screen meanwhile. */
+    private void told(String link, String site, String said, boolean here, Runnable again) {
+        if (link.equals(asking)) {
+            answered(link.startsWith("nlz:login?"), site, said, WARN, here, again == null ? null : () -> {
+                centred("site.action", "site.sending");
+                asking = link;
+                back = () -> { };
+                again.run();
+            });
+        } else {
+            Toast.makeText(this, said, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** How a request ended, and what Try again does, if anything is left to do. */
+    private void answered(boolean login, String site, String said, int colour, boolean here, Runnable again) {
         centred(login ? "site.login" : "site.action", null);
         back = () -> leave(here);
         for (TextView line : new TextView[] {text(site, 20, HEAD), text(said, 15, colour)}) {
@@ -762,7 +877,12 @@ public final class Main extends Activity {
             line.setVisibility(line.length() == 0 ? View.GONE : View.VISIBLE);
             page.addView(line, gap(12));
         }
-        page.addView(act("site.close", v -> leave(here)), gap(24));
+        if (again == null) {
+            page.addView(act("site.close", v -> leave(here)), gap(24));
+        } else {
+            page.addView(act("failed.again", v -> again.run()), gap(24));
+            page.addView(plain("site.close", v -> leave(here)), gap(8));
+        }
     }
 
     /** What is said of a request the wallet refused. */
@@ -773,6 +893,13 @@ public final class Main extends Activity {
             case "address": return word("site.address.other");
             // The wallet program's own end has this code too, with nothing beside it.
             case "ended": return word(message.isEmpty() ? "error.ended" : "site.ended");
+            case "locked": return word("site.none");
+            // The leave for a transaction runs out two minutes after the request.
+            case "draft": return message.startsWith("no action waits") ? word("site.ended")
+                : said("site.draft", "why", message);
+            // The site drafted for a block this wallet has yet to read.
+            case "behind": return word("site.behind");
+            case "waits": return word("site.waits");
             default: return message;
         }
     }
@@ -783,7 +910,7 @@ public final class Main extends Activity {
      * Home: the two balances as cards, one stacked behind the other, swapped by a swipe or a tap; then what happened
      * last.
      */
-    private void home() {
+    void home() {
         open(0);
         LinearLayout status = new LinearLayout(this);
         status.setGravity(Gravity.CENTER);
@@ -800,6 +927,9 @@ public final class Main extends Activity {
         more.setGravity(Gravity.CENTER);
         more.setVisibility(View.GONE);
         page.addView(more, gap(10));
+        LinearLayout group = group("items.group");
+        row(group, R.drawable.ic_card, 0xff7c5cff, "items.title", null, v -> new Items(this).list());
+        row(group, R.drawable.ic_lock, 0xff2f8f7a, "rules.title", null, v -> new Rules(this).list());
         LinearLayout above = new LinearLayout(this);
         above.setGravity(Gravity.CENTER_VERTICAL);
         above.addView(heading("home.recent"), new LinearLayout.LayoutParams(0, -2, 1));
@@ -841,10 +971,22 @@ public final class Main extends Activity {
 
     /** Send: who is paid, how much and the memo; Review, pinned at the foot, goes on. */
     private void send() {
-        send("", "", "");
+        send(new ArrayList<>());
     }
 
-    private void send(String payee, String sum, String said) {
+    /** Send with `people` put down already: the last of them in the fields, those before it listed above. */
+    private void send(List<Payee> people) {
+        int before = Math.max(people.size() - 1, 0);
+        List<Payee> listed = new ArrayList<>(people.subList(0, before));
+        if (people.isEmpty()) {
+            send(listed, "", "", "");
+        } else {
+            Payee last = people.get(before);
+            send(listed, last.to, coins(last.units), last.memo);
+        }
+    }
+
+    private void send(List<Payee> listed, String payee, String sum, String said) {
         open(1);
         foot.setVisibility(View.VISIBLE);
         page.addView(title("nav.send"));
@@ -855,34 +997,110 @@ public final class Main extends Activity {
                 have.setText(coins(ok.optLong("private")) + " " + word("unit.nlz") + " " + word("send.available"));
             }
         });
+        // Those listed stand over the fields, each with what takes it off; what is typed under them stays.
+        LinearLayout paid = listed.isEmpty() ? null : group("send.people");
         EditText to = field(page, "send.to", false), amount = field(page, "send.amount", false);
         amount.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         EditText memo = field(page, "send.memo", false);
+        for (int at = 0; paid != null && at < listed.size(); at++) {
+            Payee one = listed.get(at);
+            paid.addView(person(at + 1, one, v -> {
+                List<Payee> others = new ArrayList<>(listed);
+                others.remove(one);
+                send(others, to.getText().toString(), amount.getText().toString(), memo.getText().toString());
+            }));
+        }
         amount.setHint("0 " + word("unit.nlz"));
         to.setText(payee);
         amount.setText(sum);
         memo.setText(said);
+        TextView more = plain("send.people.add", v -> {
+            List<Payee> all = typed(listed, to, amount, memo);
+            if (all != null && all.size() > listed.size()) {
+                send(all, "", "", "");
+            } else if (all != null) {
+                wrong(word("send.review.fix"));
+            }
+        });
+        more.setEnabled(listed.size() + 1 < Payee.MOST);
+        page.addView(more, gap(16));
         error = text("", 14, WARN);
         page.addView(error, gap(12));
         foot.addView(act("send.review", v -> {
-            Long units = units(amount.getText().toString());
-            if (units == null || units == 0 || to.length() == 0) {
-                wrong(word("send.review.fix"));
-            } else {
-                review(to.getText().toString().trim(), units, memo.getText().toString());
+            List<Payee> all = typed(listed, to, amount, memo);
+            if (all != null) {
+                review(all);
             }
         }));
     }
 
-    /** The payment read back with its fee, and the passphrase that sends it. */
-    private void review(String payee, long units, String memo) {
+    /**
+     * Those `listed` and the one in the fields, or those listed alone where the fields are empty; `null`, with what is
+     * wrong said, if the fields name nobody whole, or a list would hold a public address.
+     */
+    private List<Payee> typed(List<Payee> listed, EditText to, EditText amount, EditText memo) {
+        List<Payee> all = new ArrayList<>(listed);
+        String payee = to.getText().toString().trim(), sum = amount.getText().toString();
+        if (!listed.isEmpty() && payee.isEmpty() && sum.trim().isEmpty() && memo.length() == 0) {
+            return all;
+        }
+        Long units = units(sum);
+        if (units == null || units == 0 || payee.isEmpty()) {
+            wrong(word("send.review.fix"));
+            return null;
+        }
+        if (!listed.isEmpty() && Payee.open(payee)) {
+            wrong(word("send.people.private"));
+            return null;
+        }
+        all.add(new Payee(payee, units, memo.getText().toString()));
+        if (Payee.total(all) < 0) {
+            wrong(word("send.review.fix"));
+            return null;
+        }
+        return all;
+    }
+
+    /** One of a payment's people as a row: number, address, amount and memo, and with `drop` what takes them off. */
+    private View person(int number, Payee one, View.OnClickListener drop) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(12), dp(drop == null ? 16 : 4), dp(12));
+        LinearLayout who = new LinearLayout(this);
+        who.setOrientation(LinearLayout.VERTICAL);
+        who.addView(mono(number + ". " + cut(one.to), 13, INK));
+        who.addView(text(coins(one.units) + " " + word("unit.nlz"), 14, MUTED), gap(4));
+        if (!one.memo.isEmpty()) {
+            who.addView(text(one.memo, 13, DIM), gap(4));
+        }
+        row.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
+        if (drop != null) {
+            TextView off = text(word("send.people.drop"), 14, GREEN);
+            off.setPadding(dp(12), dp(12), dp(12), dp(12));
+            off.setOnClickListener(drop);
+            row.addView(off);
+        }
+        return row;
+    }
+
+    /** The payment to `people` read back with its fee, and the passphrase that sends it. */
+    private void review(List<Payee> people) {
         frame(-1);
         page.addView(title("send.review"), gap(8));
+        long units = Payee.total(people);
+        Payee only = people.get(0);
+        boolean several = people.size() > 1;
+        if (several) {
+            LinearLayout paid = group("send.people.paid");
+            for (int at = 0; at < people.size(); at++) {
+                paid.addView(person(at + 1, people.get(at), null));
+            }
+        }
         LinearLayout card = card();
-        line(card, "send.to", payee.length() > 22 ? payee.substring(0, 12) + "\u2026" + payee.substring(payee.length() - 6) : payee);
+        line(card, "send.to", several ? said("send.people.count", "n", String.valueOf(people.size())) : cut(only.to));
         line(card, "send.amount", coins(units) + " " + word("unit.nlz"));
-        if (!memo.isEmpty()) {
-            line(card, "send.memo", memo);
+        if (!several && !only.memo.isEmpty()) {
+            line(card, "send.memo", only.memo);
         }
         TextView fee = line(card, "send.fee", "\u2026"), total = line(card, "send.total", "\u2026");
         page.addView(card, gap(16));
@@ -896,16 +1114,19 @@ public final class Main extends Activity {
             }
             char[] passphrase = taken(typed);
             working();
-            wallet.ask("send", (ok, code, message) -> after(() -> finished(ok, code,
-                why(code, message),
-                () -> send(payee, rest(ok, units), memo))),
-                "passphrase", passphrase, "to", payee, "amount", units, "memo", memo);
+            Wallet.Heard heard = (ok, code, message) -> after(() -> finished(ok, code, why(code, message),
+                () -> send(ok != null && ok.has("left") ? Payee.unpaid(people, ok.optLong("left")) : people)));
+            if (several) {
+                wallet.ask("send", heard, "passphrase", passphrase, "people", people.toArray(new Payee[0]));
+            } else {
+                wallet.ask("send", heard, "passphrase", passphrase, "to", only.to, "amount", units, "memo", only.memo);
+            }
         });
         go.setEnabled(false);
-        back = () -> send(payee, coins(units), memo);
+        back = () -> send(people);
         buttons(plain("first.back", v -> back.run()), go);
         // The wallet prices the payment; one it would refuse is said here, before any passphrase.
-        wallet.ask("fee", (ok, code, message) -> {
+        Wallet.Heard priced = (ok, code, message) -> {
             if (ok == null) {
                 wrong(why(code, message));
                 return;
@@ -917,7 +1138,12 @@ public final class Main extends Activity {
                 line(card, "send.parts", String.valueOf(ok.optInt("payments")));
             }
             go.setEnabled(true);
-        }, "for", "send", "to", payee, "amount", units);
+        };
+        if (several) {
+            wallet.ask("fee", priced, "for", "send", "people", people.toArray(new Payee[0]));
+        } else {
+            wallet.ask("fee", priced, "for", "send", "to", only.to, "amount", units);
+        }
     }
 
     private void receive() {
@@ -1229,11 +1455,15 @@ public final class Main extends Activity {
     }
 
     /** A refusal in the screen's words where it has them, else as the wallet said it. */
-    private String why(String code, String message) {
+    String why(String code, String message) {
         return "passphrase".equals(code) ? word("send.passphrase.wrong")
             : "node".equals(code) && message != null && message.contains("not read yet") ? word("phone.unread")
             : message != null && message.startsWith("too little until your last") ? word("send.error.waiting")
-            : "too little".equals(message) ? word("send.error.funds") : message;
+            : "offer".equals(code) ? word("items.offer.wrong") : "gone".equals(code) ? word("items.offer.gone")
+            : "item".equals(code) ? word("items.held")
+            : "too little".equals(message) ? word("send.error.funds")
+            : message != null && message.startsWith("payee ")
+                ? said("send.people.wrong", "n", message.substring(6).split(":")[0]) : message;
     }
 
     /** What is left to pay of `units` after the answer `ok`: all of it, unless a payment stopped part way. */
@@ -1242,7 +1472,7 @@ public final class Main extends Activity {
     }
 
     /** A payment being proven and sent: nothing to press, and the bar away, until the wallet answers. */
-    private void working() {
+    void working() {
         centred("send.progress", "send.proving");
         // A payment under way is not left by the phone's Back.
         back = () -> { };
@@ -1259,7 +1489,7 @@ public final class Main extends Activity {
     }
 
     /** Shows `outcome` now, or once the wallet is open again if the lock shows: its payee and amount stay behind it. */
-    private void after(Runnable outcome) {
+    void after(Runnable outcome) {
         part = null;
         if (shut) {
             held = outcome;
@@ -1271,24 +1501,36 @@ public final class Main extends Activity {
     /** What became of the payment `ok` answers: sent, sent in part, or refused with `why` and a way back to the
      *  form. "Nothing left your wallet" is said only of the refusals that come before a payment leaves; one that may
      *  be mined yet is not offered again, and of any other the person is sent to Activity first. */
-    private void finished(JSONObject ok, String code, String why, Runnable back) {
+    void finished(JSONObject ok, String code, String why, Runnable back) {
         boolean sent = ok != null;
-        if (sent && ok.has("left")) {
+        // Where nothing is left to send, the last part alone may be on its way: the payment waits.
+        if (sent && ok.has("left") && ok.optLong("left") > 0) {
             // A payment in several transactions stopped part way: those sent stand, and Activity shows them.
-            centred("sent.some.title", null);
             JSONArray went = ok.optJSONArray("txids");
-            TextView lead = text(said("sent.some.lead", "sent", String.valueOf(went == null ? 1 : went.length()),
-                "left", coins(ok.optLong("left"))), 15, MUTED);
+            // None is sure to have gone where the first part itself may be on its way.
+            boolean none = went != null && went.length() == 0;
+            TextView lead = text(said(none ? "sent.some.none" : "sent.some.lead",
+                "sent", String.valueOf(went == null ? 1 : went.length()), "left", coins(ok.optLong("left"))), 15, MUTED);
+            centred(none ? "waits.title" : "sent.some.title", null);
             lead.setGravity(Gravity.CENTER);
             page.addView(lead, gap(12));
             error = text(ok.optString("why"), 14, WARN);
             error.setGravity(Gravity.CENTER);
             page.addView(error, gap(8));
-            page.addView(act("sent.some.rest", v -> back.run()), gap(24));
+            // A part the wallet cannot say of is not among what is left: it is looked for in Activity, never paid again.
+            long waits = ok.optLong("waits");
+            if (waits > 0) {
+                TextView may = text(said("sent.some.waits", "waits", coins(waits)), 15, MUTED);
+                may.setGravity(Gravity.CENTER);
+                page.addView(may, gap(12));
+                page.addView(act("waits.activity", v -> activity()), gap(24));
+            }
+            TextView rest = waits > 0 ? plain("sent.some.rest", v -> back.run()) : act("sent.some.rest", v -> back.run());
+            page.addView(rest, gap(waits > 0 ? 8 : 24));
             page.addView(plain("nav.home", v -> home()), gap(8));
             return;
         }
-        if ("waits".equals(code)) {
+        if ("waits".equals(code) || sent && ok.has("left")) {
             centred("waits.title", "waits.lead");
             page.addView(act("waits.activity", v -> activity()), gap(24));
             return;
@@ -1313,16 +1555,35 @@ public final class Main extends Activity {
 
     /** The payments in `ok`, at most `most`, as rows of `list`: a ring with an arrow, what and when, the amount. */
     private void listed(LinearLayout list, JSONObject ok, int most) {
-        list.removeAllViews();
         JSONArray items = ok == null ? null : ok.optJSONArray("items");
+        if (items == null) {
+            // Refused, as while a wallet made again from its words has yet to read the chain: that is not "no payments".
+            // What the list shows stays, and the wallet says when to ask again.
+            if (list.getChildCount() == 0) {
+                list.addView(note("home.reading"), gap(12));
+            }
+            return;
+        }
+        list.removeAllViews();
         int shown = 0;
-        for (int at = 0; items != null && at < items.length() && shown < most; at++) {
+        for (int at = 0; at < items.length() && shown < most; at++) {
             JSONObject item = items.optJSONObject(at);
             String kind = item.optString("kind"), was = item.optString("state");
             if ("dropped".equals(was)) {
                 continue;
             }
-            boolean came = "received".equals(kind) || "mined".equals(kind), mined = "mined".equals(was);
+            // A token's or an NFT's line: `got` came to the public balance, `amount` left it.
+            boolean thing = "item".equals(kind), mined = "mined".equals(was);
+            // A call to a contract, made with another program of the same wallet: what left or came, or a no and its fee.
+            boolean call = "call".equals(kind);
+            if (call && "refused".equals(item.optString("did"))) {
+                kind = "call_refused";
+            }
+            long got = item.optLong("got"), amount = item.optLong("amount");
+            boolean came = "received".equals(kind) || "mined".equals(kind)
+                || call && got > 0 || thing && (got > 0 || "came".equals(item.optString("did")) && amount == 0);
+            // A move within the private balance costs the fee alone, and so does an NFT given away.
+            long units = got > 0 ? got : amount == 0 || "moved".equals(kind) ? item.optLong("fee") : amount;
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(0, dp(14), 0, dp(14));
@@ -1333,15 +1594,15 @@ public final class Main extends Activity {
             LinearLayout what = new LinearLayout(this);
             what.setOrientation(LinearLayout.VERTICAL);
             what.setPadding(dp(14), 0, dp(8), 0);
-            what.addView(text(word("activity.kind." + kind), 15, INK));
-            String memo = item.optString("memo");
+            what.addView(text(thing ? became(item) : word("activity.kind." + kind), 15, INK));
+            String memo = thing ? whose(item) : item.optString("memo");
             String under = mined ? word("activity.block") + " " + item.optLong("height") : word("activity.state.waiting");
             TextView sub = text(memo.isEmpty() ? under : memo + " · " + under, 13, DIM);
             sub.setSingleLine();
             sub.setEllipsize(TextUtils.TruncateAt.END);
             what.addView(sub);
             row.addView(what, new LinearLayout.LayoutParams(0, -2, 1));
-            row.addView(mono((came ? "+" : "−") + coins(item.optLong("amount")), 15, came ? GREEN : INK));
+            row.addView(mono(units == 0 ? "" : (came ? "+" : "−") + coins(units), 15, came ? GREEN : INK));
             if (shown > 0) {
                 View rule = new View(this);
                 rule.setBackgroundColor(EDGE);
@@ -1355,13 +1616,32 @@ public final class Main extends Activity {
         }
     }
 
+    /** What became of a token or an NFT, which is named by its number: of what its maker wrote, nothing. A word of a later
+     *  wallet is shown as a change. */
+    private String became(JSONObject item) {
+        String name = "activity.item." + item.optString("did");
+        JSONObject nft = item.optJSONObject("nft");
+        String what = item.optJSONObject("token") != null ? word("activity.thing.token")
+            : nft != null && !nft.isNull("number") ? said("activity.thing.nft", "number", nft.optString("number")) : word("activity.thing.one");
+        return said(words.containsKey(name) ? name : "activity.item.changed", "thing", what);
+    }
+
+    /** Of a token how much, and its name if it has one to show, never without who issued it, since anyone can name a
+     *  token NLZ; of an NFT the issuer. */
+    private static String whose(JSONObject item) {
+        JSONObject token = item.optJSONObject("token");
+        String issuer = cut(item.optString("issuer"));
+        return token == null ? issuer
+            : (token.optString("amount") + " " + token.optString("name")).trim() + " · " + issuer;
+    }
+
     // The frame.
 
     /**
      * A new screen: the mark along the top (with the lock, if the wallet is open), a page that scrolls, a foot that
      * does not, and under them the bar of five with `tab` lit, or no bar when `tab` is below 0.
      */
-    private void frame(int tab) {
+    void frame(int tab) {
         again = null;
         asking = null;
         back = tab > 0 ? this::home : null;
@@ -1483,7 +1763,7 @@ public final class Main extends Activity {
     }
 
     /** One of the open wallet's five screens. */
-    private void open(int tab) {
+    void open(int tab) {
         shut = false;
         frame(tab);
         foot.setVisibility(View.GONE);
@@ -1588,7 +1868,7 @@ public final class Main extends Activity {
     // What the screens are made of.
 
     /** A row of a review, added to `card`: what it is on the left, its value on the right. */
-    private TextView line(LinearLayout card, String label, String value) {
+    TextView line(LinearLayout card, String label, String value) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.addView(text(word(label), 14, DIM), new LinearLayout.LayoutParams(0, -2, 1));
@@ -1849,7 +2129,7 @@ public final class Main extends Activity {
         return size;
     }
 
-    private LinearLayout card() {
+    LinearLayout card() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(box(CARD, EDGE, 18));
@@ -1899,7 +2179,7 @@ public final class Main extends Activity {
      * A labelled field, added to `into`; `secret` hides what is typed. No field's text is the keyboard's to learn
      * from or suggest: a payee and a memo are as private as the passphrase is secret.
      */
-    private EditText field(LinearLayout into, String label, boolean secret) {
+    EditText field(LinearLayout into, String label, boolean secret) {
         into.addView(cap(label), gap(16));
         EditText typed = new EditText(this);
         typed.setTextColor(INK);
@@ -1972,7 +2252,7 @@ public final class Main extends Activity {
     }
 
     /** Two buttons along the foot: the way back, and beside it, wider, the way on. */
-    private void buttons(TextView back, TextView on) {
+    void buttons(TextView back, TextView on) {
         LinearLayout row = new LinearLayout(this);
         row.addView(back, new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(0, -2, 2);
@@ -1982,7 +2262,7 @@ public final class Main extends Activity {
     }
 
     /** The green button: the one that acts. */
-    private TextView act(String label, View.OnClickListener pressed) {
+    TextView act(String label, View.OnClickListener pressed) {
         TextView button = plain(label, pressed);
         // A press through another app's window over part of this one, such as over a payee and an amount, is no press.
         button.setOnTouchListener((pressedOn, touch) -> Build.VERSION.SDK_INT >= 29
@@ -1994,7 +2274,7 @@ public final class Main extends Activity {
     }
 
     /** A button: text in the middle of a rounded box, faint while it cannot be pressed. */
-    private TextView plain(String label, View.OnClickListener pressed) {
+    TextView plain(String label, View.OnClickListener pressed) {
         TextView button = new TextView(this) {
             @Override
             public void setEnabled(boolean enabled) {
@@ -2012,7 +2292,7 @@ public final class Main extends Activity {
         return button;
     }
 
-    private TextView title(String name) {
+    TextView title(String name) {
         TextView head = text(word(name), 24, HEAD);
         head.setTypeface(Typeface.DEFAULT_BOLD);
         return head;
@@ -2025,13 +2305,13 @@ public final class Main extends Activity {
     }
 
     /** A small label in capitals: the word `name`, or `name` itself if it is no word's name. */
-    private TextView cap(String name) {
+    TextView cap(String name) {
         TextView cap = mono(word(name).toUpperCase(), 11, DIM);
         cap.setLetterSpacing(0.1f);
         return cap;
     }
 
-    private TextView note(String name) {
+    TextView note(String name) {
         return text(word(name), 13, MUTED);
     }
 
@@ -2041,7 +2321,7 @@ public final class Main extends Activity {
         return text;
     }
 
-    private TextView text(String shown, int size, int color) {
+    TextView text(String shown, int size, int color) {
         TextView text = new TextView(this);
         text.setText(shown);
         text.setTextSize(size);
@@ -2056,8 +2336,33 @@ public final class Main extends Activity {
         return icon;
     }
 
-    private void wrong(String said) {
-        error.setText(said);
+    void wrong(String said) {
+        TextView into = error;
+        into.setText(said);
+        // On a long page it stands below what is in view.
+        into.post(() -> into.requestRectangleOnScreen(new Rect(0, 0, into.getWidth(), into.getHeight())));
+    }
+
+    /** The last block the wallet has read, or below 0. */
+    long block() {
+        return block;
+    }
+
+    /** The theme's colours, as they are now. */
+    int ink() {
+        return INK;
+    }
+
+    int dim() {
+        return DIM;
+    }
+
+    int edge() {
+        return EDGE;
+    }
+
+    int warn() {
+        return WARN;
     }
 
     /** A rounded box of `fill`, with an edge unless `edge` is 0. */
@@ -2076,13 +2381,13 @@ public final class Main extends Activity {
         return new RippleDrawable(ColorStateList.valueOf(HEAD & 0x33ffffff), under, box(0xffffffff, 0, radius));
     }
 
-    private LinearLayout.LayoutParams gap(int above) {
+    LinearLayout.LayoutParams gap(int above) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = dp(above);
         return params;
     }
 
-    private int dp(int size) {
+    int dp(int size) {
         return Math.round(size * getResources().getDisplayMetrics().density);
     }
 
@@ -2127,7 +2432,7 @@ public final class Main extends Activity {
     }
 
     /** What is typed in `field`, as characters of its own, the field cleared. */
-    private static char[] taken(EditText field) {
+    static char[] taken(EditText field) {
         char[] typed = new char[field.length()];
         field.getText().getChars(0, typed.length, typed, 0);
         field.getText().clear();
@@ -2185,13 +2490,19 @@ public final class Main extends Activity {
 
     // Words and amounts.
 
-    private String word(String name) {
+    /** An address cut to its ends. */
+    static String cut(String address) {
+        int end = address.length();
+        return end > 22 ? address.substring(0, 12) + "\u2026" + address.substring(end - 6) : address;
+    }
+
+    String word(String name) {
         String word = words.get(name);
         return word == null ? name : word;
     }
 
     /** The word `name` with each `{key}` filled: `filled` is a key then its value, and so on. */
-    private String said(String name, String... filled) {
+    String said(String name, String... filled) {
         String said = word(name);
         for (int at = 0; at < filled.length; at += 2) {
             said = said.replace("{" + filled[at] + "}", filled[at + 1]);

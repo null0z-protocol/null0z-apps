@@ -7,14 +7,18 @@
 #![windows_subsystem = "windows"]
 
 mod aside;
+mod cancel;
 mod help;
 mod icon;
+mod items;
 mod look;
 mod node;
+mod people;
 mod private;
 mod relay;
 #[cfg(feature = "public-test-network")]
 mod remember;
+mod rules;
 mod running;
 mod settings;
 mod site;
@@ -30,7 +34,7 @@ use iced::{Alignment, Element, Length, Task, clipboard, padding};
 use icon::icon;
 use std::path::PathBuf;
 use std::sync::Arc;
-use wallet::{Chain, Refusal, Secret, Service};
+use wallet::{Cancel, Chain, Refusal, Secret, Service};
 use words::{said, word};
 
 /// The Null0z mark, 64 by 64 RGBA, for the window and the notification area.
@@ -84,6 +88,8 @@ const LEAST: usize = 8;
 
 /// The width of Activity's amounts, the same in every row, so the columns before them line up.
 const AMOUNT: f32 = 100.0;
+/// The width of the column of states in Activity: the longest, Cancelling, in its frame.
+const STATE: f32 = 78.0;
 
 /// What is on screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,6 +120,10 @@ enum Screen {
     Failed,
     /// A move between the balances.
     Move,
+    /// The tokens and NFTs, private and public.
+    Items,
+    /// The private contracts the wallet follows.
+    Rules,
     /// What was sent and received.
     Activity,
     /// Run a node: what it is and the choice to start one, or the node running.
@@ -159,32 +169,48 @@ struct Payment {
     memo: String,
     /// Paid from the public coins: into the private balance when `to` is empty, a move, else in the open.
     public: bool,
+    /// The people paid in the same payment, before `to`: a list, each with a private address.
+    others: Vec<wallet::Payee>,
 }
 
 impl Payment {
+    /// Everyone it pays, in the order they were put down; one person where there is no list.
+    fn people(&self) -> Vec<wallet::Payee> {
+        let last = wallet::Payee { to: self.to.clone(), amount: self.amount, memo: self.memo.clone() };
+        self.others.iter().cloned().chain([last]).collect()
+    }
+
+    /// What it pays them together, in units.
+    fn total(&self) -> u64 {
+        self.others.iter().fold(self.amount, |sum, person| sum.saturating_add(person.amount))
+    }
+
     /// The most fee it can pay.
     fn most(&self) -> u64 {
         if self.public { wallet::PUBLIC_MOST } else { wallet::MOST }
     }
 
-    /// Its line in Activity until the wallet lists it; `moved` says it stays in the wallet.
-    fn entry(&self, moved: bool) -> wallet::Entry {
+    /// Its lines in Activity until the wallet lists it, one for each person; `moved` says it stays in the wallet.
+    fn entries(&self, moved: bool) -> Vec<wallet::Entry> {
         let kind = match (moved, self.to.is_empty()) {
             (_, true) => "activity.kind.shielded",
             (true, false) => "activity.kind.unshielded",
             _ if wallet::public(&self.to) => "activity.kind.sent_public",
             _ => "activity.kind.sent",
         };
-        wallet::Entry {
+        let entry = |person: wallet::Payee| wallet::Entry {
             id: String::new(),
             kind,
-            amount: self.amount,
+            thing: None,
+            amount: person.amount,
             came: false,
             block: None,
             mined: false,
-            memo: self.memo.clone(),
+            memo: person.memo,
             relays: None,
-        }
+            cancel: Cancel::No,
+        };
+        self.people().into_iter().map(entry).collect()
     }
 
     /// The balance it lands in.
@@ -268,6 +294,10 @@ enum Message {
     Change,
     /// A move from the public balance into the private one (`true`), or back.
     Direction(bool),
+    /// The person in Send's fields put on the list, and the fields emptied for the next.
+    PersonAdd,
+    /// The person at this place taken off the list.
+    PersonDrop(usize),
     /// Send pays from the public coins (`true`) or the private ones.
     From(bool),
     Ask(Asked),
@@ -328,6 +358,12 @@ enum Message {
     Calls(Vec<String>),
     /// A step in answering what a site asks.
     Site(site::Step),
+    /// A step of cancelling a payment.
+    Cancel(cancel::Step),
+    /// A step on the page of tokens and NFTs.
+    Items(items::Step),
+    /// A step on the page of private contracts.
+    Rules(rules::Step),
     /// The passphrase forgotten: on to the 24 words, which seal under a new one.
     Forgot,
     /// The dialog that changes the passphrase, opened or closed.
@@ -450,8 +486,10 @@ struct App {
     at: usize,
     /// The payment just sent, by its ID, and what the relays last said of it.
     sent: (String, Option<wallet::Relays>),
-    /// The payment last sent, as Activity's line, and the height it was sent at, until the wallet lists it.
-    just: Option<(wallet::Entry, u64)>,
+    /// The payment last sent, as Activity's lines, and the height it was sent at, until the wallet lists it.
+    just: Option<(Vec<wallet::Entry>, u64)>,
+    /// The people Send pays beside the one in its fields.
+    people: Vec<wallet::Payee>,
     /// The screen the payment on screen was made on: Send or Move.
     from: Screen,
     /// The payment the wallet was last asked the fee of, and its answer once given.
@@ -510,6 +548,12 @@ struct App {
     asides: Vec<(String, u64)>,
     /// What a site asks, while it is on screen.
     site: Option<site::Asking>,
+    /// The payment the person is asked whether to cancel.
+    cancel: Option<cancel::Asking>,
+    /// The page of tokens and NFTs: its lists, the one opened, and its dialog.
+    items: items::Items,
+    /// The page of private contracts: its list, the one opened, and its form.
+    rules: rules::Rules,
 }
 
 impl App {
@@ -538,12 +582,16 @@ impl App {
             another: (false, false),
             asides: Vec::new(),
             site: None,
+            cancel: None,
+            items: items::Items::default(),
+            rules: rules::Rules::default(),
             folder,
             screen: if first { Screen::Setup } else { Screen::Locked },
             new: true,
             words: Secret::default(),
             born: None,
             fields: vec![Secret::default(); FIELDS],
+            people: Vec::new(),
             service: None,
             error: None,
             failure: None,
@@ -775,9 +823,11 @@ impl App {
                 | Message::Opened(_)
                 | Message::Paid(..)
                 | Message::Site(site::Step::Read(..) | site::Step::Answered(..))
+                | Message::Cancel(cancel::Step::Answered(_))
                 // A page's link comes this way too, and would keep a wallet nobody is at open.
                 | Message::Tray(_)
-        );
+        ) || matches!(&message, Message::Items(step) if step.answers())
+            || matches!(&message, Message::Rules(step) if step.answers());
         if !answer {
             self.touched = std::time::Instant::now();
             self.touch();
@@ -826,6 +876,9 @@ impl App {
                 | Message::MovedNow(_)
                 | Message::Paid(..)
                 | Message::Changed(_)
+                | Message::Cancel(_)
+                | Message::Items(_)
+                | Message::Rules(_)
                 | Message::Refused(_)
         );
         answer && !self.opened_now()
@@ -910,6 +963,9 @@ impl App {
             Message::Close(window) => return self.close(window),
             Message::Tray(Some(asked)) => return self.called(asked),
             Message::Site(step) => return self.site_step(step),
+            Message::Cancel(step) => return self.cancel_step(step),
+            Message::Items(step) => return self.items_step(step),
+            Message::Rules(step) => return self.rules_step(step),
             Message::Watch if self.node.0.is_some() => {
                 self.watch_node();
                 return watch();
@@ -973,7 +1029,7 @@ impl App {
         if let Some(task) = self.remembered(message) {
             return Some(task);
         }
-        if self.looks(message) {
+        if self.looks(message) || self.people_step(message) {
             return Some(Task::none());
         }
         if let Some(task) = self.aside_step(message) {
@@ -1164,7 +1220,8 @@ impl App {
         (self.payment, self.paid, self.priced) = ((Payment::default(), 0), None, None);
         (self.older, self.moves.0, self.fresh) = (None, 0, (false, false));
         (self.activity, self.arriving) = ((Vec::new(), Shown::All, None), Vec::new());
-        (self.sent, self.site) = ((String::new(), None), None);
+        (self.sent, self.site, self.cancel) = ((String::new(), None), None, None);
+        (self.items, self.rules) = (items::Items::default(), rules::Rules::default());
         self.screen = Screen::Locked;
         self.clear();
         let Some(service) = self.service.clone() else { return Task::none() };
@@ -1234,11 +1291,15 @@ impl App {
                 .map(|(ready, _, seconds)| said("send.error.moving", &[("ready", ready), ("wait", &soon(*seconds))]));
             return Task::perform(
                 off(move || {
-                    let fee = wallet::fee(&service, &payment.to, payment.amount, payment.public);
+                    let fee = wallet::fee(&service, &payment.people(), payment.public);
                     // The form lets through only what the balance covers, but one transaction spends at most 16
                     // notes of one pool: a bare too little is that, and only the longer answer is a payment waiting.
                     let waiting = |refusal: Refusal| match (refusal.code.as_str(), refusal.message.as_str()) {
                         ("moving", _) => moving.unwrap_or(refusal.message),
+                        (_, said) if said.starts_with("payee ") => {
+                            let n = said[6..].split(':').next().unwrap_or_default();
+                            crate::words::said("send.people.wrong", &[("n", n)])
+                        }
                         (_, "too little") => word("send.error.funds").to_owned(),
                         (_, said) if said.starts_with("too little until") => word("send.error.waiting").to_owned(),
                         _ => refusal.message,
@@ -1535,7 +1596,7 @@ impl App {
             }
             // The same list comes with each balance: only a new one changes the screen, and Activity with it.
             wallet::Event::Arriving(list) if self.opened_now() && list != self.arriving => {
-                (self.arriving, self.activity.2) = (list, None);
+                self.relist(|app| app.arriving = list);
                 self.confirm();
                 Task::batch([self.reads(self.screen), again()])
             }
@@ -1587,10 +1648,11 @@ impl App {
             self.before = (!self.opened_now()).then_some(self.before.unwrap_or(self.screen));
         }
         (self.screen, self.failure) = (screen, None);
+        self.rules.left();
         if matches!(screen, Screen::Send | Screen::Move | Screen::Receive) {
             self.clear();
         }
-        (self.request, self.changing) = (None, (false, false));
+        (self.request, self.changing, self.activity.2) = (None, (false, false), None);
         if matches!(screen, Screen::Node | Screen::Mining) {
             self.node.2 = node::seen(&node::tail(&self.folder));
         }
@@ -1623,6 +1685,8 @@ impl App {
             Screen::Activity | Screen::Sent => activity(),
             Screen::Home => Task::batch([balance(), activity()]),
             Screen::Send => balance(),
+            Screen::Items => self.items_read(),
+            Screen::Rules => self.rules_read(),
             Screen::Receive => newest(),
             Screen::Move => Task::batch([balance(), first()]),
             Screen::Relay => Task::batch([balance(), self.relay_read(), self.reach()]),
@@ -1638,6 +1702,13 @@ impl App {
     /// The payment the form makes, if it can be sent: an address, an amount above nothing, and with the least fee
     /// no more than the balance it comes from. A move to the public balance pays the wallet's own public address.
     fn payment(&self) -> Option<Payment> {
+        if self.screen == Screen::Send && !self.people.is_empty() {
+            let covered = |payment: &Payment| {
+                let due = payment.total().saturating_add(wallet::FEE);
+                self.available().is_none_or(|have| due <= have)
+            };
+            return self.listed_payment().filter(covered);
+        }
         let amount = wallet::units(&self.fields[1].0).filter(|amount| *amount > 0)?;
         let shield = self.screen == Screen::Move && self.shielding;
         let (to, memo) = match self.screen {
@@ -1647,7 +1718,7 @@ impl App {
         };
         let public = shield || self.pays_publicly(&to);
         let fits = self.available().is_none_or(|have| amount.checked_add(wallet::FEE).is_some_and(|due| due <= have));
-        ((shield || !to.is_empty()) && fits).then_some(Payment { to, amount, memo, public })
+        ((shield || !to.is_empty()) && fits).then_some(Payment { to, amount, memo, public, others: Vec::new() })
     }
 
     /// Why the form makes no payment: the wallet, still busy, has not said where a move pays, a field is empty, or
@@ -1655,6 +1726,8 @@ impl App {
     fn missing(&self) -> Option<&'static str> {
         if self.screen == Screen::Move && !self.shielding && self.own.is_none() {
             Some("send.review.busy")
+        } else if self.screen == Screen::Send && !self.people.is_empty() && wallet::public(&self.fields[0].0) {
+            Some("send.people.private")
         } else if self.fields[1].0.is_empty() || self.screen == Screen::Send && self.fields[0].0.trim().is_empty() {
             // Nothing typed yet: the empty fields say it.
             None
@@ -1675,7 +1748,7 @@ impl App {
 
     /// Whether Send pays `to` from the public coins: asked for, a public address, and a wallet that does so.
     fn pays_publicly(&self, to: &str) -> bool {
-        self.screen == Screen::Send && self.public_pay == (true, true) && wallet::public(to)
+        self.screen == Screen::Send && self.people.is_empty() && self.public_pay == (true, true) && wallet::public(to)
     }
 
     /// The fee the wallet said `payment` would pay, once it has.
@@ -1698,7 +1771,7 @@ impl App {
     /// the private one.
     /// All of the balance but `fee` as the amount; `again` says the wallet's own fee may still change it.
     fn all(&mut self, fee: u64, again: bool) {
-        let all = self.available().map(|have| wallet::coins(have.saturating_sub(fee)));
+        let all = self.available().map(|have| wallet::coins(have.saturating_sub(self.owed()).saturating_sub(fee)));
         self.fields[1] = Secret(all.unwrap_or_default());
         self.all = again.then_some(fee);
     }
@@ -1735,7 +1808,8 @@ impl App {
     /// Why the balance does not cover the amount typed: too little in it, or part of the public one in a payment
     /// not yet mined.
     fn short(&self) -> Option<String> {
-        let due = wallet::units(&self.fields[1].0)?.saturating_add(wallet::FEE);
+        let typed = if self.listed_alone() { 0 } else { wallet::units(&self.fields[1].0)? };
+        let due = typed.saturating_add(self.owed()).saturating_add(wallet::FEE);
         let have = self.available().filter(|have| due > *have)?;
         let public = self.balances.as_ref().and_then(|(_, public)| wallet::units(public)).unwrap_or(0);
         if self.spends_public() && due <= public {
@@ -1775,7 +1849,7 @@ impl App {
                 self.confirm();
                 let sent = if let Chain::Read(height) = self.chain { height } else { 0 };
                 let payment = &self.payment.0;
-                self.just = Some((payment.entry(self.from == Screen::Move), sent));
+                self.just = Some((payment.entries(self.from == Screen::Move), sent));
                 let entries = std::mem::take(&mut self.activity.0);
                 self.list(entries);
             }
@@ -1797,17 +1871,28 @@ impl App {
     /// a payment from its next reading of the chain.
     fn list(&mut self, mut entries: Vec<wallet::Entry>) {
         let listed = |just: &wallet::Entry, sent: u64| {
-            let same = |entry: &&wallet::Entry| (entry.kind, entry.amount) == (just.kind, just.amount);
+            let same = |entry: &&wallet::Entry| {
+                (entry.kind, entry.amount) == (just.kind, just.amount) && entry.cancel != Cancel::Done
+            };
             entries.iter().filter(same).any(|entry| entry.block.is_none_or(|block| block >= sent))
         };
-        self.just.take_if(|(just, sent)| listed(just, *sent));
+        self.just.take_if(|(just, sent)| just.iter().any(|just| listed(just, *sent)));
         // The relays' word goes with a payment that neither they nor the wallet list: its coins were spent otherwise.
-        let known = |entry: &wallet::Entry| !entry.came && entry.id == self.sent.0;
+        let known = |entry: &wallet::Entry| !entry.came && entry.id == self.sent.0 && entry.cancel != Cancel::Done;
         if !self.arriving.iter().chain(&entries).any(known) {
             self.sent.1 = None;
         }
-        entries.splice(..0, self.just.as_ref().map(|(just, _)| just.clone()));
-        self.activity = (entries, self.activity.1, None);
+        entries.splice(..0, self.just.iter().flat_map(|(just, _)| just.clone()));
+        self.relist(|app| app.activity.0 = entries);
+    }
+
+    /// Changes Activity's lines; the one opened stays open where it then stands, so that no block that comes in takes
+    /// a payment's card, and its button, from under a hand.
+    fn relist(&mut self, change: impl FnOnce(&mut Self)) {
+        let of = |entry: &wallet::Entry| (entry.id.clone(), entry.kind, entry.amount);
+        let opened = self.activity.2.and_then(|at| self.lines().nth(at)).map(of);
+        change(self);
+        self.activity.2 = opened.and_then(|opened| self.lines().position(|entry| of(entry) == opened));
     }
 
     /// Back to the payment's form, filled as it was, to change it or send it again.
@@ -1816,6 +1901,7 @@ impl App {
         let amount = if payment.amount > 0 { wallet::coins(payment.amount) } else { String::new() };
         let to = if self.from == Screen::Move { String::new() } else { payment.to.clone() };
         self.fields = vec![Secret(to), Secret(amount), Secret(payment.memo.clone()), Secret::default()];
+        self.people = payment.others.clone();
         (self.screen, self.failure) = (self.from, None);
     }
 
@@ -1882,10 +1968,7 @@ impl App {
         self.at = 0;
         let asked = payment.clone();
         let paid = Task::perform(
-            off(move || {
-                let sent = (payment.to.as_str(), payment.amount, payment.memo.as_str());
-                wallet::pay(&service, &passphrase, sent, payment.public, direct)
-            }),
+            off(move || wallet::pay(&service, &passphrase, &payment.people(), payment.public, direct)),
             move |said| Message::Paid(asked.clone(), said),
         );
         Task::batch([paid, second()])
@@ -1894,6 +1977,7 @@ impl App {
     /// Empties the fields.
     fn clear(&mut self) {
         self.fields = vec![Secret::default(); FIELDS];
+        self.people.clear();
         (self.public_pay.0, self.revealed, self.missed) = (false, false, None);
     }
 
@@ -1927,6 +2011,8 @@ impl App {
             | Screen::Receive
             | Screen::Send
             | Screen::Move
+            | Screen::Items
+            | Screen::Rules
             | Screen::Activity
             | Screen::Node
             | Screen::Mining
@@ -2236,7 +2322,6 @@ impl App {
         };
         // Close enough for every entry and the state under them to show in the lowest window.
         let group = |name: &'static str| container(cap(name)).padding(padding::top(10).left(12).bottom(4));
-        let state = self.state();
         let side = column![
             container(mark()).padding(padding::left(12).bottom(10)),
             group("nav.group.wallet"),
@@ -2244,12 +2329,14 @@ impl App {
             entry(Screen::Send, "nav.send", "up"),
             entry(Screen::Receive, "nav.receive", "down"),
             entry(Screen::Move, "nav.move", "swap"),
-            entry(Screen::Activity, "nav.activity", "list"),
-            group("nav.group.app"),
-            entry(Screen::Settings, "nav.settings", "gear"),
-            entry(Screen::Help, "nav.help", "help"),
-            group("nav.group.node"),
         ]
+        .push(self.can("items").then(|| entry(Screen::Items, "items.title", "card")))
+        .push(self.can("rule-list").then(|| entry(Screen::Rules, "rules.title", "key")))
+        .push(entry(Screen::Activity, "nav.activity", "list"))
+        .push(group("nav.group.app"))
+        .push(entry(Screen::Settings, "nav.settings", "gear"))
+        .push(entry(Screen::Help, "nav.help", "help"))
+        .push(group("nav.group.node"))
         // Mining and Node are screens of a node that runs; until one does, Run a node.
         .push(self.runs().then(|| entry(Screen::Mining, "nav.mining", "pick")))
         .push(self.runs().then(|| entry(Screen::Node, "nav.node", "node")))
@@ -2257,7 +2344,7 @@ impl App {
         .push(self.relays().then(|| entry(Screen::Relay, "nav.relay", "relay")))
         .push(space().height(Length::Fill))
         .push(container(space()).width(Length::Fill).height(1).style(style::fill(style::now().line)))
-        .push(state)
+        .push(self.state())
         .spacing(2)
         .padding(padding::top(24).left(12).right(12).bottom(20));
         let round = |drawn: &'static str, pressed: Message| {
@@ -2272,6 +2359,8 @@ impl App {
             Screen::Send => "nav.send",
             Screen::Receive => "nav.receive",
             Screen::Move => "move.title",
+            Screen::Items => "items.title",
+            Screen::Rules => "rules.title",
             Screen::Activity => "nav.activity",
             Screen::Node if self.runs() => "nav.node",
             Screen::Node => "nav.run",
@@ -2294,6 +2383,8 @@ impl App {
             Screen::Receive => self.receive(),
             Screen::Send => self.send(),
             Screen::Move => self.moving(),
+            Screen::Items => self.items_page(),
+            Screen::Rules => self.rules_page(),
             Screen::Activity => self.listed(),
             Screen::Node if self.runs() => self.node_on(),
             Screen::Node => self.run_off(),
@@ -2333,7 +2424,10 @@ impl App {
     /// Whether the person is at a payment, or in a dialog of the app's own.
     fn at_hand(&self) -> bool {
         let typed = self.forming() && self.fields.iter().any(|field| !field.0.is_empty());
-        typed || matches!(self.screen, Screen::Sending | Screen::Failed) || self.own_dialog().is_some()
+        typed
+            || matches!(self.screen, Screen::Sending | Screen::Failed)
+            || self.rules.busy()
+            || self.own_dialog().is_some()
     }
 
     /// The app's own dialog, if one is open.
@@ -2345,7 +2439,7 @@ impl App {
             (_, Some(which)) => self.card_editing(which),
             _ if self.changing.0 => self.changing(),
             _ if self.another.0 => self.another(),
-            _ => return None,
+            _ => return self.items_dialog().or_else(|| self.cancel.as_ref().map(|asking| self.cancel_asking(asking))),
         })
     }
 
@@ -2399,7 +2493,7 @@ impl App {
     fn send(&self) -> Element<'_, Message> {
         let to = self.fields[0].0.trim();
         let public = wallet::public(to);
-        let label = |name: &'static str| cap(name);
+        let several = !self.people.is_empty();
         let field = |at: usize, hint: &'static str| {
             text_input(hint, &self.fields[at].0)
                 .on_input(move |typed| Message::Typed(at, Secret(typed)))
@@ -2413,31 +2507,40 @@ impl App {
         let typed = wallet::units(&self.fields[1].0);
         let available = self.available().map(|have| format!("{} {}", wallet::coins(have), word("send.available")));
         let optional = text(word("send.optional")).size(13).color(style::now().dim);
-        let form =
-            column![
+        let form = column![]
+            .push(self.people_listed())
+            .push(
                 column![
-                    row![label("send.to"), space().width(Length::Fill), small("send.paste", Message::Paste)]
-                        .align_y(Alignment::Center),
-                    field(0, word("send.to.hint")).font(style::MONO),
-                ]
-                .spacing(8),
-                column![
-                    row![label("send.amount"), space().width(Length::Fill)]
-                        .push(available.map(|available| text(available).size(13).color(style::now().dim)))
-                        .align_y(Alignment::Center)
-                        .spacing(12),
-                    row![field(1, ""), text(word("unit.nlz")).color(style::now().dim), small("send.all", Message::All)]
+                    column![
+                        row![cap("send.to"), space().width(Length::Fill), small("send.paste", Message::Paste)]
+                            .align_y(Alignment::Center),
+                        field(0, word("send.to.hint")).font(style::MONO),
+                    ]
+                    .spacing(8),
+                    column![
+                        row![cap("send.amount"), space().width(Length::Fill)]
+                            .push(available.map(|available| text(available).size(13).color(style::now().dim)))
+                            .align_y(Alignment::Center)
+                            .spacing(12),
+                        row![
+                            field(1, ""),
+                            text(word("unit.nlz")).color(style::now().dim),
+                            small("send.all", Message::All)
+                        ]
                         .spacing(12)
                         .align_y(Alignment::Center),
+                    ]
+                    .push(self.short().map(|short| text(short).color(style::now().warn)))
+                    .spacing(8),
                 ]
-                .push(self.short().map(|short| text(short).color(style::now().warn)))
-                .spacing(8),
-            ]
+                .spacing(24),
+            )
             .push((!public).then(|| {
-                column![row![label("send.memo"), space().width(Length::Fill), optional], field(2, "")].spacing(8)
+                column![row![cap("send.memo"), space().width(Length::Fill), optional], field(2, "")].spacing(8)
             }))
+            .push((!public).then(|| self.person_button()))
             .push(public.then(|| text(word("send.public")).color(style::now().head)))
-            .push((public && self.public_pay.1).then(|| self.paid_from()))
+            .push((public && !several && self.public_pay.1).then(|| self.paid_from()))
             .spacing(24);
         let payment = self.payment();
         let kind = if public { "balance.public" } else { "balance.private" };
@@ -2446,6 +2549,8 @@ impl App {
         };
         // The fee is the wallet's once it has said it; until then the most it can be.
         let fee = payment.as_ref().and_then(|payment| self.fee(payment));
+        let typed = if self.listed_alone() { Some(0) } else { typed };
+        let typed = typed.and_then(|typed| typed.checked_add(self.owed()));
         let total = |fee: u64| typed.and_then(|typed| typed.checked_add(fee));
         let up_to = |units| said("send.fee.most", &[("fee", &amount(Some(units)))]);
         let (fee, total) = if let Some(fee) = fee {
@@ -2456,7 +2561,7 @@ impl App {
         let refused = self.refused();
         let review = column![
             cap("send.review"),
-            line("send.to", short(to)),
+            self.paid_to(to),
             line("send.amount", amount(typed)),
             line("send.fee", fee),
             line("send.total", total),
@@ -2514,7 +2619,7 @@ impl App {
 
     /// Whether the payment may be mined though the wallet met an error after it: what left is never sent again.
     fn waits(&self) -> bool {
-        self.failure.as_ref().is_some_and(|refusal| ["waits", "some"].contains(&refusal.code.as_str()))
+        self.failure.as_ref().is_some_and(|refusal| ["waits", "some", "none"].contains(&refusal.code.as_str()))
     }
 
     /// A payment's state as a title and a line. "Nothing left your wallet" is said only of the refusals that come
@@ -2621,10 +2726,14 @@ impl App {
             .spacing(12)
             .into()
         });
-        let amount = format!("{} {}", wallet::coins(payment.amount), word("unit.nlz"));
+        let amount = format!("{} {}", wallet::coins(payment.total()), word("unit.nlz"));
         // A move between the wallet's own balances is no payment, here as on the screen it came from.
         let moved = self.from == Screen::Move;
         let refused = failed.then(|| self.why());
+        // Stopped part way: what is left, and of a list who is still unpaid.
+        let parted = |refusal: &&Refusal| ["some", "none"].contains(&refusal.code.as_str());
+        let some = self.failure.as_ref().filter(|_| self.screen == Screen::Failed).filter(parted);
+        let some = some.map(|refusal| text(refusal.message.clone()).size(13).color(style::now().warn));
         let progress = column![
             text(title).size(24).color(style::now().head),
             text(lead).color(style::now().muted),
@@ -2635,22 +2744,27 @@ impl App {
             text(told(relays)).color(if relays.confirmed { style::now().green } else { style::now().muted })
         }))
         .push(refused)
+        .push(some)
         .push(self.onward(moved))
         .spacing(20);
         // A move into the private balance has no address: the balance it lands in stands for one.
-        let to = if payment.to.is_empty() { word(payment.into()).to_owned() } else { short(&payment.to) };
+        let to = if payment.to.is_empty() {
+            line("send.to", word(payment.into()).to_owned())
+        } else {
+            people::to_line(&payment.to, payment.others.len() + 1)
+        };
         let most = || said("send.fee.most", &[("fee", &wallet::coins(payment.most()))]);
         let card = column![
             text(word(if moved { "send.move" } else { "send.payment" }))
                 .size(16)
                 .font(style::BOLD)
                 .color(style::now().head),
-            line("send.to", to),
-            line("send.amount", wallet::coins(payment.amount)),
+            to,
+            line("send.amount", wallet::coins(payment.total())),
             line("send.fee", fee.map_or_else(most, wallet::coins)),
             line("send.kind", word(payment.into()).to_owned()),
         ]
-        .push((!payment.memo.is_empty()).then(|| line("send.memo", payment.memo.clone())))
+        .push((!payment.memo.is_empty() && payment.others.is_empty()).then(|| line("send.memo", payment.memo.clone())))
         .spacing(14);
         row![
             container(progress).style(style::card).padding(24).width(Length::FillPortion(3)),
@@ -2768,9 +2882,6 @@ impl App {
     fn listed(&self) -> Element<'_, Message> {
         let (_, shown, picked) = &self.activity;
         let entries: Vec<&wallet::Entry> = self.lines().collect();
-        let signed = |entry: &wallet::Entry| {
-            format!("{}{}", if entry.came { "+" } else { "\u{2212}" }, wallet::coins(entry.amount))
-        };
         let when = |entry: &wallet::Entry| {
             entry.block.map_or_else(String::new, |block| format!("{} {block}", word("activity.block")))
         };
@@ -2782,12 +2893,12 @@ impl App {
                 Shown::All => true,
                 Shown::In => entry.came,
                 Shown::Out => !entry.came,
-                Shown::Waiting => !entry.mined,
+                Shown::Waiting => !over(entry),
             })
             .map(|(at, entry)| {
                 let lit = if entry.came { style::now().green } else { style::now().dim };
                 let ring = container(icon(drawn(entry), 18.0, lit)).style(style::ring).center_x(40).center_y(40);
-                let pill = container(text(stands(entry)).size(12).color(if entry.mined {
+                let pill = container(text(stands(entry)).size(12).color(if over(entry) {
                     style::now().dim
                 } else {
                     style::now().ink
@@ -2795,13 +2906,13 @@ impl App {
                 .style(style::pill)
                 .padding([2, 10]);
                 let line = row![
-                    row![ring, column![text(word(entry.kind)), text(under(entry)).size(13).color(style::now().dim)]]
-                        .spacing(16)
+                    row![ring, column![text(entry.title()), beneath(self.under(entry))]]
+                        .spacing(12)
                         .align_y(Alignment::Center)
                         .width(Length::FillPortion(4)),
                     text(when(entry)).width(Length::FillPortion(2)),
-                    container(pill).width(Length::FillPortion(2)),
-                    text(self.amount(signed(entry)))
+                    container(pill).width(STATE),
+                    text(self.signed(entry))
                         .color(if entry.came { style::now().green } else { style::now().ink })
                         .width(AMOUNT)
                         .align_x(Alignment::End),
@@ -2822,7 +2933,7 @@ impl App {
                     row![
                         head("activity.detail").width(Length::FillPortion(4)),
                         head("activity.col.when").width(Length::FillPortion(2)),
-                        head("activity.col.state").width(Length::FillPortion(2)),
+                        head("activity.col.state").width(STATE),
                         head("send.amount").width(AMOUNT).align_x(Alignment::End),
                     ]
                     .padding([0, 12])
@@ -2832,13 +2943,32 @@ impl App {
                 .spacing(16),
             )
             .spacing(16);
-        let opened = picked.and_then(|at| entries.get(at)).map(|entry| {
-            container(
-                column![
-                    text(word("activity.detail")).size(16).font(style::BOLD).color(style::now().head),
-                    text(format!("{} {}", signed(entry), word("unit.nlz"))).size(28).color(style::now().head),
-                    line("send.kind", word(entry.kind).to_owned()),
-                ]
+        let opened = picked.and_then(|at| entries.get(at)).map(|entry| self.detail(entry));
+        column![
+            row![container(list).style(style::card).padding(24).width(Length::FillPortion(5))].push(opened).spacing(24),
+        ]
+        .spacing(24)
+        .into()
+    }
+
+    /// The payment opened in Activity, all the wallet says of it.
+    fn detail<'a>(&'a self, entry: &'a wallet::Entry) -> Element<'a, Message> {
+        container(
+            column![text(word("activity.detail")).size(16).font(style::BOLD).color(style::now().head)]
+                .push((entry.amount > 0).then(|| {
+                    text(format!("{} {}", self.signed(entry), word("unit.nlz"))).size(28).color(style::now().head)
+                }))
+                .push(line("send.kind", entry.title()))
+                .push(entry.thing.as_ref().map(|thing| {
+                    column![]
+                        .push(thing.token.as_ref().map(|token| line("activity.token", self.of_token(token))))
+                        .push(line("activity.issuer", short(&thing.issuer)))
+                        .push((thing.price > 0).then(|| {
+                            let price = self.amount(wallet::coins(thing.price));
+                            line("activity.price", format!("{price} {}", word("unit.nlz")))
+                        }))
+                        .spacing(14)
+                }))
                 // What went out, the wallet's list does not say from which balance.
                 .push(entry.came.then(|| {
                     let into = if entry.to_public() { "balance.public" } else { "balance.private" };
@@ -2847,16 +2977,17 @@ impl App {
                 .push((!entry.memo.is_empty()).then(|| line("send.memo", entry.memo.clone())))
                 .push(entry.relays.map(|relays| note(&told(relays))))
                 .push(entry.block.map(|block| line("activity.block", block.to_string())))
+                .push((entry.cancel == Cancel::Can).then(|| {
+                    button(text(word("cancel.yes")))
+                        .style(style::plain)
+                        .padding([10, 16])
+                        .on_press(Message::Cancel(cancel::Step::Ask(entry.clone())))
+                }))
                 .spacing(14),
-            )
-            .style(style::card)
-            .padding(24)
-            .width(Length::FillPortion(2))
-        });
-        column![
-            row![container(list).style(style::card).padding(24).width(Length::FillPortion(3))].push(opened).spacing(24),
-        ]
-        .spacing(24)
+        )
+        .style(style::card)
+        .padding(24)
+        .width(Length::FillPortion(3))
         .into()
     }
 
@@ -2977,15 +3108,13 @@ impl App {
         let ring = container(icon(drawn(entry), 18.0, lit)).style(style::ring).center_x(40).center_y(40);
         let block = entry.block.map(|block| format!("{} {}", word("activity.block"), grouped(block)));
         let under: Vec<String> =
-            [Some(under(entry)).filter(|said| !said.is_empty()), block].into_iter().flatten().collect();
-        let signed = format!("{}{}", if entry.came { "+" } else { "\u{2212}" }, wallet::coins(entry.amount));
+            [Some(self.under(entry)).filter(|said| !said.is_empty()), block].into_iter().flatten().collect();
         row![
             ring,
-            column![text(word(entry.kind)), text(under.join(" \u{b7} ")).size(13).color(style::now().dim)]
-                .width(Length::Fill),
+            column![text(entry.title()), beneath(under.join(" \u{b7} "))].width(Length::Fill),
             column![
-                text(self.amount(signed)).color(if entry.came { style::now().green } else { style::now().ink }),
-                text(stands(entry)).size(13).color(if entry.mined { style::now().dim } else { style::now().ink }),
+                text(self.signed(entry)).color(if entry.came { style::now().green } else { style::now().ink }),
+                text(stands(entry)).size(13).color(if over(entry) { style::now().dim } else { style::now().ink }),
             ]
             .align_x(Alignment::End),
         ]
@@ -2993,6 +3122,30 @@ impl App {
         .padding([12, 0])
         .align_y(Alignment::Center)
         .into()
+    }
+
+    /// What a payment did to a balance, with its sign: nothing for a token or an NFT that came with no payment.
+    fn signed(&self, entry: &wallet::Entry) -> String {
+        let sign = if entry.came { "+" } else { "\u{2212}" };
+        if entry.amount == 0 { String::new() } else { self.amount(format!("{sign}{}", wallet::coins(entry.amount))) }
+    }
+
+    /// What a payment's line says under its kind: how many relays signed it, or its memo; of a token how much, and of it
+    /// and an NFT the issuer.
+    fn under(&self, entry: &wallet::Entry) -> String {
+        match (entry.relays, &entry.thing) {
+            (Some(relays), _) => told(relays),
+            (None, Some(thing)) => {
+                let token = thing.token.as_ref().map(|token| self.of_token(token));
+                token.into_iter().chain([short(&thing.issuer)]).collect::<Vec<_>>().join(" \u{b7} ")
+            }
+            (None, None) => entry.memo.clone(),
+        }
+    }
+
+    /// A token's coins, `240 Oars`: the amount alone where the wallet found nothing in the name to show.
+    fn of_token(&self, (amount, name): &(String, String)) -> String {
+        format!("{} {name}", self.amount(amount.clone())).trim_end().to_owned()
     }
 
     /// An amount as the screen shows it: dots once amounts are hidden.
@@ -3200,18 +3353,21 @@ fn drawn(entry: &wallet::Entry) -> &'static str {
     }
 }
 
-/// How a payment stands: in a block, confirmed by the relays and waiting for one, or waiting.
+/// Whether nothing more comes of a payment: a block holds it, or its cancel.
+fn over(entry: &wallet::Entry) -> bool {
+    entry.mined || entry.cancel == Cancel::Done
+}
+
+/// How a payment stands: in a block, being cancelled or cancelled, confirmed by the relays and waiting for a block, or
+/// waiting.
 fn stands(entry: &wallet::Entry) -> &'static str {
     word(match entry.relays {
         _ if entry.mined => "activity.state.mined",
+        _ if entry.cancel == Cancel::Waits => "activity.state.cancelling",
+        _ if entry.cancel == Cancel::Done => "activity.state.cancelled",
         Some(relays) if relays.confirmed => "activity.state.confirmed",
         _ => "activity.state.waiting",
     })
-}
-
-/// What a payment's line says under its kind: how many relays signed it, or its memo.
-fn under(entry: &wallet::Entry) -> String {
-    entry.relays.map_or_else(|| entry.memo.clone(), told)
 }
 
 /// `Confirmed by 3 of 4 relays`, never final, which only a block is; and until the wallet calls the payment confirmed,
@@ -3232,6 +3388,12 @@ fn grouped(count: u64) -> String {
     let parts: Vec<&str> =
         digits.as_bytes().rchunks(3).rev().map(|part| std::str::from_utf8(part).unwrap_or("")).collect();
     parts.join(",")
+}
+
+/// What a payment's line says under its kind. An address or a memo's long word breaks where the column ends, or it would
+/// lie over the next.
+fn beneath<'a>(said: String) -> Element<'a, Message> {
+    text(said).size(13).color(style::now().dim).wrapping(text::Wrapping::WordOrGlyph).into()
 }
 
 /// An address cut to its ends, for a card.
@@ -3331,7 +3493,7 @@ mod tests {
     use super::*;
 
     /// The app on `screen`, with the values a person would see there.
-    fn on(screen: Screen) -> App {
+    pub fn on(screen: Screen) -> App {
         let words = "save caught vehicle fitness daughter cactus change donkey trick special announce sniff rib comfort \
                      trial permit hover lend advance kangaroo convince reward until gravity";
         let public =
@@ -3374,6 +3536,7 @@ mod tests {
                     amount: 12_000_000_000,
                     memo: "Thank you for the bikes".to_owned(),
                     public: false,
+                    others: Vec::new(),
                 },
                 7,
             ),
@@ -3404,6 +3567,7 @@ mod tests {
             another: (false, false),
             asides: Vec::new(),
             site: None,
+            cancel: None,
             watched: false,
             topic: help::topic(screen),
             before: None,
@@ -3419,6 +3583,9 @@ mod tests {
             size: Some(38_000_000),
             relay: relay::Relay::default(),
             just: None,
+            people: Vec::new(),
+            items: items::Items::default(),
+            rules: rules::Rules::default(),
             arriving: Vec::new(),
             at: 0,
             sent: (String::new(), None),
@@ -3439,6 +3606,79 @@ mod tests {
             .expect("JSON"),
             "tnlz1home",
         )
+    }
+
+    /// Lines of tokens and NFTs, as the wallet lists them: a transaction's money stands in its first line.
+    fn things() -> Vec<wallet::Entry> {
+        let maker = "tnlz1q9m2kdw8x0c5v7n3j4h6g2f9d8s7a6p5r4t3y2w1z0q9m8n7b6v5c4x3x7qa";
+        let line = |did: &str, id: &str, money: [u64; 4], height: &str, what: &str| {
+            let ([amount, got, fee, price], mined) = (money, height != "null");
+            let state = if mined { "mined" } else { "waiting" };
+            format!(
+                r#"{{"kind":"item","did":"{did}","id":"{id}","amount":{amount},"got":{got},"fee":{fee},"price":{price},"memo":"",
+                "height":{height},"state":"{state}","cancel":{},"with":null,"issuer":"{maker}","marks":"",{what}}}"#,
+                !mined
+            )
+        };
+        let nft = |number: u64| {
+            format!(r#""token":null,"object":"82","nft":{{"kind":2,"number":{number},"card":"05","from":""}}"#)
+        };
+        let token = r#""token":{"name":"NLZ","amount":"240"},"object":null,"nft":null"#;
+        let bare = r#""token":null,"object":"01","nft":null"#;
+        let lines = [
+            line("bought", "a1", [500_000_000, 0, 1_000, 0], "null", &nft(412)),
+            line("bought", "a1-1", [0; 4], "null", &nft(97)),
+            line("changed", "a2", [1_000_000_000, 0, 1_000, 0], "80", &nft(8)),
+            line("sold", "a3", [0, 700_000_000, 0, 700_000_000], "79", &nft(31)),
+            line("offered", "a4", [0, 0, 1_000, 700_000_000], "78", &nft(31)),
+            line("came", "a5", [0; 4], "77", token),
+            line("given", "a6", [0, 0, 1_000, 0], "76", bare),
+            line("lent", "a7", [0, 300_000_000, 1_000, 0], "75", &nft(5)),
+        ];
+        let listed = rpc::parse(&format!(r#"{{"items":[{}]}}"#, lines.join(","))).expect("JSON");
+        wallet::entries(&listed, "tnlz1home")
+    }
+
+    #[test]
+    fn a_line_of_a_token_or_an_nft_says_what_became_of_it_whose_it_is_and_what_the_balance_did() {
+        let mut app = App::at(std::env::temp_dir().join("null0z-no-such-folder"));
+        let (things, whose) = (things(), "tnlz1q9m2k");
+        let said: Vec<_> = things.iter().map(|entry| (entry.title(), app.signed(entry))).collect();
+        let said: Vec<_> = said.iter().map(|(title, signed)| (title.as_str(), signed.as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                ("Bought NFT 412", "\u{2212}5"),
+                ("Bought NFT 97", ""),
+                ("Changed NFT 8", "\u{2212}10"),
+                ("Sold NFT 31", "+7"),
+                ("Offered NFT 31", "\u{2212}0.00001"),
+                ("Received a token", ""),
+                ("Sent an NFT", "\u{2212}0.00001"),
+                ("Changed NFT 5", "+3"),
+            ],
+            "the last is a word of a later wallet"
+        );
+        let cancel: Vec<_> = things.iter().filter(|entry| entry.cancel == Cancel::Can).collect();
+        assert_eq!(cancel, [&things[0]], "a transaction is cancelled by its first line");
+        let came: Vec<_> = things.iter().map(|entry| (entry.came, entry.to_public())).collect();
+        assert_eq!(
+            came,
+            [3, 5, 7].iter().fold([(false, false); 8], |mut came, at| {
+                came[*at] = (true, true);
+                came
+            })
+        );
+        assert!(app.under(&things[0]).starts_with(whose));
+        let token = app.under(&things[5]);
+        assert!(token.starts_with("240 NLZ \u{b7} ") && token.contains(whose), "a token's name stands with its issuer");
+        assert_eq!(app.of_token(&("240".to_owned(), String::new())), "240", "a token with no name to show");
+        app.amounts = Amounts::Hidden;
+        assert!(!app.under(&things[5]).contains("240") && app.signed(&things[1]).is_empty());
+        (app.screen, app.activity) = (Screen::Activity, (things, Shown::All, Some(4)));
+        assert!(iced_test::simulator(app.view()).find("7 NLZ").is_err(), "the price asked is hidden with the amounts");
+        app.amounts = Amounts::Shown;
+        assert!(iced_test::simulator(app.view()).find("7 NLZ").is_ok(), "the price asked, on the line's card");
     }
 
     /// The app on `screen` over the live folder `NULL0Z_LIVE`, opened with `NULL0Z_PASS` by the wallet's service
@@ -3472,10 +3712,9 @@ mod tests {
         let service = app.service.as_deref().expect("the service");
         // A test chain has no relays registered: `NULL0Z_DIRECT` sends to its node, as Send it directly does.
         let direct = std::env::var_os("NULL0Z_DIRECT").is_some();
-        let priced = wallet::fee(service, &payment.to, payment.amount, payment.public).expect("priced");
+        let priced = wallet::fee(service, &payment.people(), payment.public).expect("priced");
         let passphrase = Secret(std::env::var("NULL0Z_PASS").expect("NULL0Z_PASS"));
-        let sent = (payment.to.as_str(), payment.amount, payment.memo.as_str());
-        wallet::pay(service, &passphrase, sent, payment.public, direct).expect("sent");
+        wallet::pay(service, &passphrase, &payment.people(), payment.public, direct).expect("sent");
         let listed =
             service.ask("activity", &[("from", wallet::Value::Number(0)), ("count", wallet::Value::Number(1))]);
         let paid = listed.expect("activity").get("items").param(0).get("fee").number().expect("the fee paid");
@@ -3916,12 +4155,14 @@ mod tests {
         let entry = |amount, signed, confirmed, came| wallet::Entry {
             id: if came { "cd" } else { "ab" }.to_owned(),
             kind: if came { "activity.kind.received" } else { "activity.kind.sent_public" },
+            thing: None,
             amount,
             came,
             block: None,
             mined: false,
             memo: String::new(),
             relays: Some(wallet::Relays { signed, of: 4, confirmed }),
+            cancel: Cancel::No,
         };
         vec![
             entry(50_000_000, 3, true, true),
@@ -3936,9 +4177,9 @@ mod tests {
         let told = || wallet::Event::Arriving(arriving());
         let _ = app.told(told());
         let first = app.lines().next().expect("a line");
-        assert_eq!((under(first).as_str(), stands(first)), ("Confirmed by 3 of 4 relays", "Confirmed"));
+        assert_eq!((app.under(first).as_str(), stands(first)), ("Confirmed by 3 of 4 relays", "Confirmed"));
         let waiting = &app.arriving[1];
-        assert_eq!((under(waiting).as_str(), stands(waiting)), ("Signed by 1 of 4 relays", "Waiting"));
+        assert_eq!((app.under(waiting).as_str(), stands(waiting)), ("Signed by 1 of 4 relays", "Waiting"));
         // The same list again changes nothing; one that leaves it is gone.
         app.activity.2 = Some(1);
         let _ = app.told(told());
@@ -4126,7 +4367,10 @@ mod tests {
 
     /// The app on `screen` as the picture `name` shows it.
     fn posed(screen: Screen, name: &str) -> App {
-        let mut app = on(screen);
+        let mut app = rules::tests::drawn(
+            name,
+            items::tests::drawn(name, people::tests::drawn(name, cancel::tests::drawn(name, on(screen)))),
+        );
         if name == "failed-no-relays" {
             app.failure = Some(Refusal { code: "relays".to_owned(), message: "relays: fewer than three".to_owned() });
         }
@@ -4151,28 +4395,24 @@ mod tests {
             "failed-waits" => 2,
             _ => 1,
         };
-        if matches!(name, "home-stale" | "activity-stale" | "activity-unread") {
-            app.fresh = (false, false);
-        }
-        if name == "move-waiting" {
-            (app.shielding, app.public_ready) = (true, 4_000_000_000);
+        match name {
+            "home-stale" | "activity-stale" => app.fresh = (false, false),
+            "activity-unread" => (app.fresh, app.activity.0) = ((false, false), Vec::new()),
+            "activity-things" | "home-things" => (app.activity.0, app.activity.2) = (things(), Some(5)),
+            "move-waiting" => (app.shielding, app.public_ready) = (true, 4_000_000_000),
+            _ => {}
         }
         if name.ends_with("-arriving") {
             app.arriving = arriving();
             app.activity.2 = Some(0);
             app.sent.1 = app.arriving[2].relays;
         }
-        if name == "activity-unread" {
-            app.activity.0.clear();
-        }
         app.stopping = match name {
             "node-stopping" | "settings-stopping" => Some(After::Off),
             "quitting" => Some(After::Quit),
             _ => None,
         };
-        if name == "run-asking" {
-            app.asking = true;
-        }
+        app.asking = name == "run-asking";
         if name == "settings-changing" {
             app.changing = (true, false);
         }
@@ -4231,7 +4471,7 @@ mod tests {
     }
 
     /// What a site asks, over the page it came to.
-    const SITES: [(Screen, &str); 7] = [
+    const SITES: [(Screen, &str); 9] = [
         (Screen::Home, "home-site-login"),
         (Screen::Home, "home-site-login-new"),
         (Screen::Locked, "locked-site-login-wrong"),
@@ -4239,6 +4479,23 @@ mod tests {
         (Screen::Home, "home-site-login-sending"),
         (Screen::Home, "home-site-login-answered"),
         (Screen::Home, "home-site-action"),
+        (Screen::Home, "home-site-action-token"),
+        (Screen::Home, "home-site-action-token-unsent"),
+    ];
+
+    /// The screens drawn in the light theme too.
+    const LIGHT: [(Screen, &str); 11] = [
+        (Screen::Locked, "locked"),
+        (Screen::Home, "home"),
+        (Screen::Home, "home-card"),
+        (Screen::Receive, "receive-asked"),
+        (Screen::Send, "send"),
+        (Screen::Activity, "activity"),
+        (Screen::Settings, "settings"),
+        (Screen::Settings, "settings-changing"),
+        (Screen::Settings, "settings-another"),
+        (Screen::Setup, "setup-asides"),
+        (Screen::Home, "home-site-login"),
     ];
 
     /// Draws each screen, headless, to `target/screens/<screen>-<renderer>.png`, for a person to look at.
@@ -4265,6 +4522,8 @@ mod tests {
             (Screen::Receive, "receive-arriving"),
             (Screen::Activity, "activity-arriving"),
             (Screen::Activity, "activity-stale"),
+            (Screen::Activity, "activity-things"),
+            (Screen::Home, "home-things"),
             (Screen::Activity, "activity-unread"),
             (Screen::Receive, "receive"),
             (Screen::Send, "send"),
@@ -4308,7 +4567,14 @@ mod tests {
         ];
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("screens");
         let _ = std::fs::remove_dir_all(&folder);
-        for (screen, name) in screens.into_iter().chain(SITES) {
+        for (screen, name) in screens
+            .into_iter()
+            .chain(SITES)
+            .chain(cancel::tests::SCREENS)
+            .chain(people::tests::SCREENS)
+            .chain(items::tests::SCREENS)
+            .chain(rules::tests::SCREENS)
+        {
             let app = posed(screen, name);
             let settings = settings();
             let mut drawn = iced_test::Simulator::with_size(settings, (1280.0, 800.0), app.view());
@@ -4321,19 +4587,7 @@ mod tests {
         }
         // And some of them in the light theme.
         style::set(true);
-        for (screen, name) in [
-            (Screen::Locked, "locked"),
-            (Screen::Home, "home"),
-            (Screen::Home, "home-card"),
-            (Screen::Receive, "receive-asked"),
-            (Screen::Send, "send"),
-            (Screen::Activity, "activity"),
-            (Screen::Settings, "settings"),
-            (Screen::Settings, "settings-changing"),
-            (Screen::Settings, "settings-another"),
-            (Screen::Setup, "setup-asides"),
-            (Screen::Home, "home-site-login"),
-        ] {
+        for (screen, name) in LIGHT {
             let mut app = posed(screen, name);
             app.look.dark = false;
             let mut drawn = iced_test::Simulator::with_size(settings(), (1040.0, 664.0), app.view());

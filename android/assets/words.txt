@@ -5,7 +5,19 @@ activity.col.when: When
 activity.detail.into: Balance
 activity.detail: Payment
 activity.in: In
+activity.item.back: Took back {thing}
+activity.item.bought: Bought {thing}
+activity.item.came: Received {thing}
+activity.item.changed: Changed {thing}
+activity.item.given: Sent {thing}
+activity.item.gone: Destroyed {thing}
+activity.item.made: Made {thing}
+activity.item.offered: Offered {thing}
+activity.item.sold: Sold {thing}
+activity.kind.call: Called a contract
+activity.kind.call_refused: Refused by a contract
 activity.kind.mined: Mined a block
+activity.kind.moved: Moved within private
 activity.kind.received: Received
 activity.kind.sent: Sent
 activity.kind.sent_public: Sent publicly
@@ -14,6 +26,9 @@ activity.kind.unshielded: Moved to public
 activity.out: Out
 activity.state.mined: Mined
 activity.state.waiting: Waiting
+activity.thing.nft: NFT {number}
+activity.thing.one: an NFT
+activity.thing.token: a token
 app.title: Null0z
 balance.private: Private
 balance.public: Public
@@ -81,7 +96,7 @@ home.private.note: Only you can see this.
 home.private: Private balance
 home.public.note: Anyone can see this.
 home.public: Public balance
-home.reading: The wallet is reading the chain. The first time takes a few minutes; your balances show when it is done.
+home.reading: Reading the chain. Your balances show when it is done.
 home.ready: Ready
 home.recent: Recent activity
 home.renewing: Moving {amount} NLZ from an older pool. Payments wait until it is done.
@@ -196,6 +211,7 @@ sent.another: Send another
 sent.lead: It will be in one of the next blocks. You can close the app.
 sent.title: Sent
 settings.rewards: Mining rewards go to
+site.action.sent: Approved and sent. It will be in one of the next blocks.
 site.action: Approve
 site.address.either: The one you use there, or a new one if this is your first time
 site.address.new: A new one, for this site alone
@@ -203,11 +219,15 @@ site.address.other: This request is for an address of another wallet. Sign in on
 site.address: Your address there
 site.answered: Someone else answered this first, not you. Close that page and start again on the site.
 site.asks: The site asks you to approve
+site.behind: Your wallet has not caught up with the network yet. Wait until it says Up to date, then start again on the site.
 site.close: Close
 site.done: Approved.
+site.draft: The wallet will not sign this: {why}.
 site.ended: This request has ended. Start again on the site.
+site.later: The site has too many requests right now. Start again there in a minute.
 site.link: The wallet cannot read this link. Start again on the site.
 site.login: Request from a site
+site.lost: The site did not answer. Nothing left your wallet. Try again.
 site.no: No
 site.none: Open your wallet first, then start again on the site.
 site.reading: Reading the request
@@ -215,7 +235,10 @@ site.refused: The site did not accept it. Start again on the site.
 site.says: The site says
 site.sending: Answering
 site.silent: The site did not answer. Look at its page, and start again there if nothing changed.
+site.tokens: Tokens, and who issued them
 site.transaction: This wallet cannot approve this.
+site.unsent: You approved it, but the wallet could not send it yet. Nothing left your wallet. Try again.
+site.waits: The network has not confirmed it has this. Do not approve it again. Activity shows what happens to it.
 site.yes: Yes, approve
 site.yourself: Did you start this yourself, on this site, just now?
 state.block: Block

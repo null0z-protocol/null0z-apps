@@ -5,6 +5,18 @@ activity.col.when: When
 activity.detail.into: Balance
 activity.detail: Payment
 activity.in: In
+activity.issuer: Issuer
+activity.item.back: Took back {thing}
+activity.item.bought: Bought {thing}
+activity.item.came: Received {thing}
+activity.item.changed: Changed {thing}
+activity.item.given: Sent {thing}
+activity.item.gone: Destroyed {thing}
+activity.item.made: Made {thing}
+activity.item.offered: Offered {thing}
+activity.item.sold: Sold {thing}
+activity.kind.call: Called a contract
+activity.kind.call_refused: Refused by a contract
 activity.kind.mined: Mined a block
 activity.kind.moved: Moved within private
 activity.kind.received: Received
@@ -13,15 +25,29 @@ activity.kind.sent_public: Sent publicly
 activity.kind.shielded: Moved to private
 activity.kind.unshielded: Moved to public
 activity.out: Out
+activity.price: Price
 activity.reading: Still reading the chain. A payment sent just now may not be listed yet.
 activity.relays.signed: Signed by {n} of {all} relays
 activity.relays: Confirmed by {n} of {all} relays
+activity.state.cancelled: Cancelled
+activity.state.cancelling: Cancelling
 activity.state.confirmed: Confirmed
 activity.state.mined: Mined
 activity.state.waiting: Waiting
+activity.thing.nft: NFT {number}
+activity.thing.one: an NFT
+activity.thing.token: a token
+activity.token: Token
 app.title: Null0z
 balance.private: Private
 balance.public: Public
+cancel.lead: If no block takes the payment first, its NLZ comes back to your public balance, less a small fee.
+cancel.no: Keep it
+cancel.over: It can no longer be cancelled. Activity shows what became of it.
+cancel.relays: The wallet could not find three relays, so nothing was sent. If you just started a node, try again in ten minutes.
+cancel.title: Cancel this payment?
+cancel.untaken: No relay took it, so nothing was sent. Try again in a minute.
+cancel.yes: Cancel payment
 card.colour: Colour
 card.style: Card style
 date.months: January February March April May June July August September October November December
@@ -82,8 +108,10 @@ first.words.title: Write down these 24 words
 first.words.warning: Anyone with these words can spend your NLZ. If you lose them, nothing can bring it back.
 help.activity.a1: Waiting: sent to the network, not yet in a block. Mined: in a block, and final.
 help.activity.a2: NLZ from a block you mined can be spent once enough blocks follow it. Home says at which block.
+help.activity.a3: Yes, a public payment that is still waiting two blocks after you sent it. Choose it in Activity and press Cancel payment.
 help.activity.q1: What do Waiting and Mined mean?
 help.activity.q2: Why can't I spend a mined block's NLZ yet?
+help.activity.q3: Can I cancel a payment?
 help.home.a2: A payment counts once it is in a block.
 help.home.a3: Press the eye at the top right. Press it again to show them.
 help.home.q2: Why is some NLZ waiting?
@@ -176,6 +204,40 @@ home.renewing: Moving {amount} NLZ of older coins. Payments wait until it is don
 home.so_far: so far
 home.stale: Still reading the chain. A recent payment may not show yet.
 home.unreachable: Cannot reach the network. Check that this computer is online. The wallet keeps trying.
+items.back: Take back
+items.beside: NLZ with it
+items.buy: Buy from an offer
+items.buyer: Only for this address (optional)
+items.copied: The offer is copied.
+items.copy.lacks: The offer is copied. Copy it again after {n} more notes on the chain. This one stops working then.
+items.copy.wait: The offer is ready once a block holds the sale.
+items.copy: Copy the offer
+items.for: For sale at {price} NLZ
+items.give.private: Give it to a private address.
+items.give.public: Type a public address.
+items.give: Give
+items.held: It is no longer there, or a payment on its way holds it.
+items.marks: Marks
+items.more: Show more
+items.nft: NFT
+items.no: Not now
+items.none: No tokens or NFTs yet.
+items.offer.gone: This was sold or taken back already.
+items.offer.unknown: The wallet cannot tell what this offer sells, so it cannot be bought here.
+items.offer.wrong: This is no whole offer of this network.
+items.offer: Offer
+items.offers: For sale in public
+items.price: Price
+items.private: Make private
+items.public.seen: Others can see it arrive at this address, and where it goes after that.
+items.public: Make public
+items.sell.private: Whoever has the offer can buy it. The sale is private.
+items.sell.public: Whoever has the offer can buy it. The sale is public.
+items.sell: Sell
+items.seller: Seller
+items.title: Tokens and NFTs
+items.unknown: Not known yet
+items.what: What
 locked.forgot.other: These are not this wallet's 24 words.
 locked.forgot: Forgot it? Restore from your 24 words
 locked.lead: Type your passphrase to open it.
@@ -327,6 +389,50 @@ relay.ready: Needed to turn it on
 relay.unreached: Others cannot reach this computer. It earns nothing until they can.
 relay.until: Until
 relay.waiting: Waiting for the next block
+rules.add: Add a contract
+rules.added: The contract is on your list.
+rules.back: Can be taken back by
+rules.backs: Comes back to you
+rules.brought: How much of it
+rules.call: Call it
+rules.coins: Coins to them
+rules.copied: The contract is copied.
+rules.copy: Copy the contract
+rules.copy.seen: Whoever has it sees what the contract holds, and can call it as its rule allows.
+rules.empty: It holds nothing.
+rules.ends: The contract ends
+rules.from: From block
+rules.gives: Amount to them
+rules.goes: The contract goes on
+rules.holds: Holds
+rules.join: Follow this contract
+rules.met: Met
+rules.mine: Your name in it
+rules.mine.copied: Your name is copied.
+rules.mine.copy: Copy your name
+rules.much: Amount it holds after
+rules.needs: The rule asks
+rules.new: Make this contract
+rules.none: No contracts yet.
+rules.nothing: Nothing
+rules.now: Now
+rules.one: Contract {n}
+rules.paid: Paid in
+rules.pay: Pay into it
+rules.payer: Who paid it in
+rules.rule: Rule
+rules.stays: Coins it holds after
+rules.take: Take back
+rules.text: Copy the rule or the contract you were given, then paste it here.
+rules.then: After this
+rules.title: Private contracts
+rules.to: Pays to (optional)
+rules.unmet: Not met
+rules.until: Back to you from block
+rules.with: With it
+rules.word: A word of the rule is a number, a name, or me for your own name.
+rules.wrong: This is no rule, and no contract of this network.
+rules.you: You
 run.ask.no: Not now
 run.ask.title: What should this computer do?
 run.ask.yes: Start the node
@@ -355,6 +461,12 @@ send.passphrase.wrong: That passphrase does not open this wallet.
 send.passphrase: Passphrase
 send.paste: Paste
 send.payment: Payment
+send.people: Also paid in this payment
+send.people.add: Add another person
+send.people.count: {n} people
+send.people.drop: Remove
+send.people.private: A payment to several people takes private addresses only.
+send.people.wrong: Something is wrong with person {n}. Check the address, the amount and the memo.
 send.progress: Sending
 send.public: Pay publicly
 send.reading: Payments wait until the wallet has read the chain.
@@ -377,7 +489,9 @@ sent.again: Move again
 sent.another: Send another
 sent.lead: It will be in one of the next blocks. You can close the app.
 sent.some.lead: The transactions that went stand, and Activity shows them. Send only what is left, not the whole payment.
+sent.some.left: {left} NLZ was not sent: {why}
 sent.some.title: Part of the payment went through
+sent.some.waits: {waits} NLZ may still be on its way. Look for it in Activity, and do not pay it again.
 sent.title: Sent
 settings.card.private: Private card
 settings.card.public: Public card
@@ -409,11 +523,15 @@ site.address.other: This request is for an address of another wallet. Sign in on
 site.address: Your address there
 site.answered: Someone else answered this first, not you. Close that page and start again on the site.
 site.asks: The site asks you to approve
+site.behind: Your wallet has not caught up with the network yet. Wait until it says Up to date, then start again on the site.
 site.busy: Something else is open in your wallet. Finish it or close it, then start again on the site.
 site.close: Close
+site.draft: The wallet will not sign this: {why}.
 site.ended: This request has ended. Start again on the site.
+site.later: The site has too many requests right now. Start again there in a minute.
 site.link: The wallet cannot read this link. Start again on the site.
 site.login: Request from a site
+site.lost: The site did not answer. Nothing left your wallet. Try again.
 site.no: No
 site.none: Open your wallet first, then start again on the site.
 site.reading: Reading the request
@@ -421,7 +539,10 @@ site.refused: The site did not accept it. Start again on the site.
 site.says: The site says
 site.sending: Answering
 site.silent: The site did not answer. Look at its page, and start again there if nothing changed.
+site.tokens: Tokens, and who issued them
 site.transaction: This wallet cannot approve this.
+site.unsent: You approved it, but the wallet could not send it yet. Nothing left your wallet. Try again.
+site.waits: The network has not confirmed it has this. Do not approve it again. Activity shows what happens to it.
 site.yes: Yes, approve
 site.yourself: Did you start this yourself, on this site, just now?
 state.block: Block

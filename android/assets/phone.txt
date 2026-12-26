@@ -5,6 +5,40 @@ first.restore.lead: One word in each box, in the order you wrote them.
 first.words.warning: Anyone with these words can spend your NLZ. If you lose them, the NLZ cannot be recovered.
 home.none: No payments yet.
 home.older: {amount} NLZ in older coins is not in this balance. It can be spent once the wallet moves it.
+items.back: Take back
+items.beside: NLZ with it
+items.buy: Buy from an offer
+items.buyer: Only for this address (optional)
+items.copy: Copy the offer
+items.copy.lacks: Copy the offer again after {n} more notes on the chain. This one stops working then.
+items.copy.wait: The offer is ready once a block holds the sale.
+items.for: For sale at {price} NLZ
+items.give: Give
+items.give.private: Give it to a private address.
+items.give.public: Type a public address.
+items.held: It is no longer there, or a payment on its way holds it.
+items.group: Collection
+items.issuer: Issuer
+items.marks: Marks
+items.more: Show more
+items.nft: NFT
+items.none: No tokens or NFTs yet.
+items.offer: Offer
+items.offer.gone: This was sold or taken back already.
+items.offer.unknown: The wallet cannot tell what this offer sells, so it cannot be bought here.
+items.offer.wrong: This is no whole offer of this network.
+items.offers: For sale in public
+items.price: Price
+items.private: Make private
+items.public: Make public
+items.public.seen: Others can see it arrive at this address, and where it goes after that.
+items.seller: Seller
+items.sell: Sell
+items.sell.private: Whoever has the offer can buy it. The sale is private.
+items.sell.public: Whoever has the offer can buy it. The sale is public.
+items.title: Tokens and NFTs
+items.unknown: Not known yet
+items.what: What
 move.go: Move
 phone.look.card0: Private card
 phone.look.card1: Public card
@@ -44,14 +78,63 @@ phone.site.paying: A payment is on its way. Start again on the site when it has 
 phone.unread: Still catching up with the network. Try again when Home says Up to date.
 receive.copied: Copied
 receive.share: Share
+rules.add: Add a contract
+rules.back: Can be taken back by
+rules.backs: Comes back to you
+rules.call: Call it
+rules.coins: Coins to them
+rules.copy: Copy the contract
+rules.copy.seen: Whoever has it sees what the contract holds, and can call it as its rule allows.
+rules.empty: It holds nothing.
+rules.ends: The contract ends
+rules.from: From block
+rules.gives: Amount to them
+rules.goes: The contract goes on
+rules.holds: Holds
+rules.join: Follow this contract
+rules.met: Met
+rules.mine: Your name in it
+rules.mine.copy: Copy your name
+rules.much: Amount it holds after
+rules.needs: The rule asks
+rules.new: Make this contract
+rules.none: No contracts yet.
+rules.nothing: Nothing
+rules.now: Now
+rules.one: Contract {n}
+rules.paid: Paid in
+rules.pay: Pay into it
+rules.payer: Who paid it in
+rules.rule: Rule
+rules.stays: Coins it holds after
+rules.take: Take back
+rules.text: Rule or contract
+rules.then: After this
+rules.title: Private contracts
+rules.to: Pays to (optional)
+rules.unmet: Not met
+rules.until: Back to you from block
+rules.with: With it
+rules.word: A number, a name, or me
+rules.wrong: This is no rule, and no contract of this network.
+rules.you: You
 send.error.funds: Your coins can't cover this amount in one payment. Try a smaller amount.
 send.error.waiting: A payment you sent is still waiting for a block. Try again once it is in one.
 send.go: Send
 send.part: Preparing part {n} of the payment.
 send.parts: Transactions
+send.people: Also paid in this payment
+send.people.add: Add another person
+send.people.count: {n} people
+send.people.drop: Remove
+send.people.paid: Paid in this payment
+send.people.private: A payment to several people takes private addresses only.
+send.people.wrong: Something is wrong with person {n}. Check the address, the amount and the memo.
 send.proving: Preparing the payment. This takes about half a minute.
 send.review.fix: Check the fields above.
 sent.some.lead: {sent} of its transactions went, and they stand. {left} NLZ was not sent and is still in your wallet.
+sent.some.none: {left} NLZ was not sent and is still in your wallet.
 sent.some.rest: Send what is left
 sent.some.title: Part of the payment went through
+sent.some.waits: {waits} NLZ may still be on its way. Look for it in Activity, and do not pay it again.
 state.catching_up: Reading new blocks
