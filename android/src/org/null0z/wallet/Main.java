@@ -81,6 +81,8 @@ public final class Main extends Activity {
             "people", "item", "offer", "gone", "place");
     /** The bar's five, in order: the word and the icon of each. */
     private static final String[] TABS = {"nav.home", "nav.send", "nav.receive", "nav.move", "nav.activity"};
+    /** The wallet's own public addresses: what is paid to one from the private balance is a move, to another a payment. */
+    private List<String> own = new ArrayList<>();
     /** The place in the bar of a screen that is none of the five. */
     static final int OFF = TABS.length;
     private static final int[] ICONS =
@@ -967,6 +969,17 @@ public final class Main extends Activity {
             wallet.ask("activity", (ok, code, message) -> listed(recent, ok, 4), "count", 8L);
         };
         again.run();
+        wallet.ask("addresses", (ok, code, message) -> {
+            JSONArray open = ok == null ? null : ok.optJSONArray("public");
+            List<String> now = new ArrayList<>();
+            for (int at = 0; open != null && at < open.length(); at++) {
+                now.add(open.optJSONObject(at).optString("whole"));
+            }
+            if (!now.isEmpty() && !now.equals(own)) {
+                own = now;
+                again.run();
+            }
+        });
     }
 
     /** Send: who is paid, how much and the memo; Review, pinned at the foot, goes on. */
@@ -1459,6 +1472,7 @@ public final class Main extends Activity {
         return "passphrase".equals(code) ? word("send.passphrase.wrong")
             : "node".equals(code) && message != null && message.contains("not read yet") ? word("phone.unread")
             : message != null && message.startsWith("too little until your last") ? word("send.error.waiting")
+            : "offer".equals(code) && message != null && message.endsWith("another buyer") ? word("items.offer.other")
             : "offer".equals(code) ? word("items.offer.wrong") : "gone".equals(code) ? word("items.offer.gone")
             : "item".equals(code) ? word("items.held")
             : "too little".equals(message) ? word("send.error.funds")
@@ -1578,6 +1592,9 @@ public final class Main extends Activity {
             boolean call = "call".equals(kind);
             if (call && "refused".equals(item.optString("did"))) {
                 kind = "call_refused";
+            }
+            if ("unshielded".equals(kind) && !own.isEmpty() && !own.contains(item.optString("to"))) {
+                kind = "sent_public";
             }
             long got = item.optLong("got"), amount = item.optLong("amount");
             boolean came = "received".equals(kind) || "mined".equals(kind)

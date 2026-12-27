@@ -1076,14 +1076,19 @@ pub fn thing(item: &Json) -> Thing {
 }
 
 /// Activity, newest first: the service's `activity`, but for payments the chain dropped and nothing cancelled. A
-/// payment to the wallet's own public address `home` is a move to public.
-pub fn activity(service: &Service, home: &str) -> Result<Vec<Entry>, Refusal> {
+/// payment to a public address of the wallet's own is a move to public.
+pub fn activity(service: &Service) -> Result<Vec<Entry>, Refusal> {
+    let given = service.ask("addresses", &[])?;
+    let own: Vec<&str> = match given.get("public") {
+        Json::List(all) => all.iter().filter_map(|address| address.get("whole").text()).collect(),
+        _ => vec![],
+    };
     let ok = service.ask("activity", &[("from", Value::Number(0)), ("count", Value::Number(200))])?;
-    Ok(entries(&ok, home))
+    Ok(entries(&ok, &own))
 }
 
-/// The entries of an `activity` answer.
-pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
+/// The entries of an `activity` answer, `own` the wallet's public addresses.
+pub fn entries(ok: &Json, own: &[&str]) -> Vec<Entry> {
     let Json::List(items) = ok.get("items") else { return Vec::new() };
     let entry = |item: &Json| {
         let units = |key| item.get(key).number().unwrap_or(0);
@@ -1097,7 +1102,9 @@ pub fn entries(ok: &Json, home: &str) -> Vec<Entry> {
             "sent" => ("activity.kind.sent", false),
             "moved" => ("activity.kind.moved", false),
             "shielded" => ("activity.kind.shielded", false),
-            "unshielded" if item.get("to").text() == Some(home) => ("activity.kind.unshielded", false),
+            "unshielded" if item.get("to").text().is_some_and(|to| own.contains(&to)) => {
+                ("activity.kind.unshielded", false)
+            }
             "unshielded" | "sent_public" => ("activity.kind.sent_public", false),
             _ => return None,
         };
@@ -1279,7 +1286,7 @@ mod tests {
             {"kind":"moved","id":"34","amount":99999000,"fee":1000,"height":30,"memo":"","state":"mined"}]}"#,
         )
         .expect("JSON");
-        let entries = entries(&ok, "tnlz1home");
+        let entries = entries(&ok, &["tnlz1first", "tnlz1home"]);
         let shown: Vec<_> = entries.iter().map(|entry| (entry.kind, entry.amount, entry.block, entry.mined)).collect();
         assert_eq!(
             shown,
@@ -1316,7 +1323,7 @@ mod tests {
             {"kind":"call","did":"refused","id":"ef","amount":0,"got":0,"fee":5000,"price":0,"height":42,"memo":"","state":"mined","with":"tnlz1c"}]}"#,
         )
         .expect("JSON");
-        let entries = entries(&ok, "tnlz1home");
+        let entries = entries(&ok, &["tnlz1first", "tnlz1home"]);
         let shown: Vec<_> = entries.iter().map(|entry| (entry.title(), entry.amount, entry.to_public())).collect();
         assert_eq!(
             shown,

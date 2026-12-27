@@ -3,7 +3,9 @@ package org.null0z.wallet;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
@@ -189,7 +191,8 @@ final class Items {
         if (held != null) {
             main.line(card, "activity.detail.into", main.word(held));
         }
-        long beside = item.optLong("coins");
+        // Not in a review: what goes along is little, and its owner keeps the rest.
+        long beside = held == null ? 0 : item.optLong("coins");
         if (beside > 0) {
             main.line(card, "items.beside", Main.coins(beside) + " " + main.word("unit.nlz"));
         }
@@ -290,7 +293,23 @@ final class Items {
         price.setHint("0 " + main.word("unit.nlz"));
         EditText much = closed && token ? amount("send.amount", item.optString("much")) : null;
         EditText buyer = closed ? null : main.field(main.page, "items.buyer", false);
-        main.page.addView(main.note(closed ? "items.sell.private" : "items.sell.public"), main.gap(12));
+        TextView who = main.note(closed ? "items.sell.private" : "items.sell.public");
+        main.page.addView(who, main.gap(12));
+        if (buyer != null) {
+            buyer.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+
+                @Override
+                public void onTextChanged(CharSequence text, int start, int before, int count) { }
+
+                @Override
+                public void afterTextChanged(Editable typed) {
+                    boolean named = !typed.toString().trim().isEmpty();
+                    who.setText(main.word(named ? "items.sell.named" : "items.sell.public"));
+                }
+            });
+        }
         review("items.sell", () -> {
             Long units = Main.units(price.getText().toString());
             String to = buyer == null ? "" : buyer.getText().toString().trim();

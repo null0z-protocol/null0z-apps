@@ -223,6 +223,7 @@ items.nft: NFT
 items.no: Not now
 items.none: No tokens or NFTs yet.
 items.offer.gone: This was sold or taken back already.
+items.offer.other: This offer is for another buyer.
 items.offer.unknown: The wallet cannot tell what this offer sells, so it cannot be bought here.
 items.offer.wrong: This is no whole offer of this network.
 items.offer: Offer
@@ -231,6 +232,7 @@ items.price: Price
 items.private: Make private
 items.public.seen: Others can see it arrive at this address, and where it goes after that.
 items.public: Make public
+items.sell.named: Only this address can buy it. The sale is public.
 items.sell.private: Whoever has the offer can buy it. The sale is private.
 items.sell.public: Whoever has the offer can buy it. The sale is public.
 items.sell: Sell
@@ -390,7 +392,7 @@ relay.unreached: Others cannot reach this computer. It earns nothing until they 
 relay.until: Until
 relay.waiting: Waiting for the next block
 rules.add: Add a contract
-rules.added: The contract is on your list.
+rules.added: The contract will be on your list in a moment.
 rules.back: Can be taken back by
 rules.backs: Comes back to you
 rules.brought: How much of it

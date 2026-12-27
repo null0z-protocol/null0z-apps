@@ -273,7 +273,7 @@ impl Asking {
     fn order(&self) -> Option<Order> {
         let item = self.item.as_ref().filter(|_| self.wrong().is_none())?;
         let mut fields = match (self.act, item.held) {
-            (Act::Buy, _) => vec![("offer", Given::Text(self.fields[OFFER].0.trim().to_owned()))],
+            (Act::Buy, _) => vec![("offer", Given::Text(lined(&self.fields[OFFER].0)))],
             (_, Held::Private) => vec![("place", Given::Number(item.place))],
             _ => vec![("item", Given::Text(item.code.clone()))],
         };
@@ -377,6 +377,7 @@ pub fn why(refusal: &Refusal) -> String {
         (_, Why::Passphrase) => "send.passphrase.wrong",
         (_, Why::Relays) => "cancel.relays",
         (_, Why::Untaken) => "cancel.untaken",
+        ("offer", _) if refusal.message.ends_with("another buyer") => "items.offer.other",
         ("offer", _) => "items.offer.wrong",
         ("unknown", _) => "items.offer.unknown",
         ("gone", _) => "items.offer.gone",
@@ -386,6 +387,15 @@ pub fn why(refusal: &Refusal) -> String {
         _ => return refusal.message.clone(),
     };
     word(known).to_owned()
+}
+
+/// The text of an offer in the lines its seller's wallet wrote: a field of one line drops the breaks of one pasted in,
+/// and what carried it here may have made spaces of them.
+fn lined(typed: &str) -> String {
+    let joined: String = typed.lines().collect();
+    let parted =
+        ["seller: ", "key: ", "made: "].iter().fold(joined, |text, name| text.replace(name, &format!("\n{name}")));
+    parted.lines().map(str::trim).collect::<Vec<_>>().join("\n")
 }
 
 /// What the offer `text` sells, a private sale's or a public one's.
@@ -527,7 +537,7 @@ impl App {
                 return Task::none();
             }
             let read = move || {
-                let read = offered(&service, offer.0.trim());
+                let read = offered(&service, &lined(&offer.0));
                 (offer, read)
             };
             return Task::perform(off(read), |(offer, read)| Message::Items(Step::Read(offer, read)));
@@ -694,6 +704,7 @@ impl App {
         let private = asking.item.as_ref().is_some_and(|item| item.held == Held::Private);
         let seen = match asking.act {
             Act::Sell if private => Some("items.sell.private"),
+            Act::Sell if !asking.fields[TO].0.trim().is_empty() => Some("items.sell.named"),
             Act::Sell => Some("items.sell.public"),
             Act::Public => Some("items.public.seen"),
             _ => None,
@@ -948,6 +959,13 @@ pub mod tests {
             assert_eq!(order(act, code, &fields), None, "{act:?} {code} {fields:?}");
         }
         assert_eq!(typed(Act::Buy, None, &[(OFFER, "text")]).order(), None, "an offer not read yet");
+        // A public offer has four lines, and is the same one with and without their breaks.
+        let offer = "null0z offer 1\nseller: tnlz1q\nkey: ab\nmade: cd";
+        for pasted in
+            [offer.to_owned(), offer.replace('\n', ""), offer.replace('\n', " "), offer.replace('\n', "\r\n") + "\r\n"]
+        {
+            assert_eq!(super::lined(&pasted), offer, "{pasted:?}");
+        }
     }
 
     #[test]

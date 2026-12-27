@@ -25,6 +25,7 @@ items.nft: NFT
 items.none: No tokens or NFTs yet.
 items.offer: Offer
 items.offer.gone: This was sold or taken back already.
+items.offer.other: This offer is for another buyer.
 items.offer.unknown: The wallet cannot tell what this offer sells, so it cannot be bought here.
 items.offer.wrong: This is no whole offer of this network.
 items.offers: For sale in public
@@ -34,6 +35,7 @@ items.public: Make public
 items.public.seen: Others can see it arrive at this address, and where it goes after that.
 items.seller: Seller
 items.sell: Sell
+items.sell.named: Only this address can buy it. The sale is public.
 items.sell.private: Whoever has the offer can buy it. The sale is private.
 items.sell.public: Whoever has the offer can buy it. The sale is public.
 items.title: Tokens and NFTs

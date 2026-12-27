@@ -1675,10 +1675,9 @@ impl App {
         let first = || read(|service| wallet::first(service).map(|(_, public)| Message::Own(public)));
         let activity = || {
             read(|service| {
-                let (_, home) = wallet::first(service)?;
                 // Asked first: a list made after the wallet has read the chain has all of it.
                 let fresh = !wallet::balances(service)?.reading;
-                wallet::activity(service, &home).map(|entries| Message::Listed(entries, fresh))
+                wallet::activity(service).map(|entries| Message::Listed(entries, fresh))
             })
         };
         match screen {
@@ -3604,7 +3603,7 @@ mod tests {
                 {"kind":"sent","amount":12000000000,"fee":1000,"height":31,"memo":"Thank you for the bikes","state":"mined","to":"9f2c"}]}"#,
             )
             .expect("JSON"),
-            "tnlz1home",
+            &["tnlz1home"],
         )
     }
 
@@ -3636,7 +3635,7 @@ mod tests {
             line("lent", "a7", [0, 300_000_000, 1_000, 0], "75", &nft(5)),
         ];
         let listed = rpc::parse(&format!(r#"{{"items":[{}]}}"#, lines.join(","))).expect("JSON");
-        wallet::entries(&listed, "tnlz1home")
+        wallet::entries(&listed, &["tnlz1home"])
     }
 
     #[test]
@@ -3905,8 +3904,8 @@ mod tests {
     /// The app as it runs, on the folder `NULL0Z_WALK` with the programs beside this test, driven by the steps a
     /// person or a script appends to `NULL0Z_WALK/../steps`, one a line: the emulator's own (`click "Continue"`,
     /// `click (300, 400)`, `type "words"`, `type enter`, `expect "Home"`), or `shot <name>`, the screen to
-    /// `<name>-tiny-skia.png`, `pump <seconds>`, `wait "<text>" <seconds>`, `close` (the window's close button),
-    /// `tray quit` (Quit on the icon in the notification area, which the app has here as it runs), `new wallet` (on
+    /// `<name>-tiny-skia.png`, `paste <file>`, what Paste under Private contracts reads, `pump <seconds>`,
+    /// `wait "<text>" <seconds>`, `close` (the window's close button), `tray quit` (Quit on the icon in the notification area, which the app has here as it runs), `new wallet` (on
     /// the first screen: a wallet made and its words typed back, none of them drawn or written) and `quit`. What each
     /// did goes to the log beside them. The window is 720 high, or `NULL0Z_TALL`.
     #[test]
@@ -3980,6 +3979,11 @@ mod tests {
                 let shot =
                     drawn.snapshot(&style::theme()).and_then(|shot| shot.matches_image(steps.with_file_name(name)));
                 format!("{shot:?}")
+            } else if let Some(file) = step.strip_prefix("paste ") {
+                let text = std::fs::read_to_string(steps.with_file_name(file)).ok();
+                emulator.update(&program, Message::Rules(rules::Step::Pasted(text)));
+                pump(&mut emulator, 0.5);
+                "pasted".to_owned()
             } else if let Some(seconds) = step.strip_prefix("pump ") {
                 pump(&mut emulator, seconds.parse().unwrap_or(1.0));
                 "pumped".to_owned()
