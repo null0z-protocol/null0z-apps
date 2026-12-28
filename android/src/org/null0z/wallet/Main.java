@@ -80,12 +80,16 @@ public final class Main extends Activity {
     private static final long CATCH = 45_000;
     /** The refusals that come before a payment leaves the phone. */
     private static final List<String> BEFORE =
-        Arrays.asList("passphrase", "unread", "funds", "moving", "address", "amount", "memo", "processor",
+        Arrays.asList("passphrase", "unread", "funds", "moving", "address", "amount", "memo", "processor", "outdated",
             "people", "item", "offer", "gone", "place");
     /** The bar's five, in order: the word and the icon of each. */
     private static final String[] TABS = {"nav.home", "nav.send", "nav.receive", "nav.move", "nav.activity"};
     /** The wallet's own public addresses: what is paid to one from the private balance is a move, to another a payment. */
     private List<String> own = new ArrayList<>();
+    /** Whether the public balance's card is the one in front on Home. */
+    private boolean facing;
+    /** Whether Send pays from the public balance, as the person chose there; null while they have not. */
+    private Boolean chosen;
     /** The place in the bar of a screen that is none of the five. */
     static final int OFF = TABS.length;
     private static final int[] ICONS =
@@ -98,7 +102,7 @@ public final class Main extends Activity {
     /** The bar of five, shown while the wallet is open and the keyboard is not. */
     private View bar;
     TextView error;
-    /** The chain's state as the wallet last said it (`up_to_date`, `catching_up`, `unreachable`) and its block. */
+    /** The state the wallet last said: `up_to_date`, `catching_up`, `behind`, `unreachable`, `too_old` or `outdated`; and its block. */
     private String state = "catching_up";
     private long block = -1;
     /** Whether the network runs newer rules than this app: it needs an update. */
@@ -966,9 +970,11 @@ public final class Main extends Activity {
         page.addView(recent);
         again = () -> {
             update.setVisibility(old ? View.VISIBLE : View.GONE);
-            dot.setBackground(box("up_to_date".equals(state) ? GREEN : "unreachable".equals(state) ? WARN : DIM, 0, 99));
             // While an update is needed, nothing is called up to date beside it.
-            chain.setText((old && "up_to_date".equals(state) ? "" : word("state." + state) + "  \u00b7  ")
+            boolean read = "up_to_date".equals(state), stopped = "unreachable".equals(state) || "too_old".equals(state)
+                || "outdated".equals(state);
+            dot.setBackground(box(read && !old ? GREEN : stopped ? WARN : DIM, 0, 99));
+            chain.setText((read && old ? "" : word("state." + state) + "  \u00b7  ")
                 + (block < 0 ? "" : word("state.block") + " " + block + "  \u00b7  ") + word("state.network.test"));
             wallet.ask("balance", (ok, code, message) -> {
                 if (ok == null) {
@@ -1007,6 +1013,7 @@ public final class Main extends Activity {
 
     /** Send: who is paid, how much and the memo; Review, pinned at the foot, goes on. */
     private void send() {
+        chosen = null;
         send(new ArrayList<>());
     }
 
@@ -1026,13 +1033,10 @@ public final class Main extends Activity {
         open(1);
         foot.setVisibility(View.VISIBLE);
         page.addView(title("nav.send"));
+        LinearLayout ways = new LinearLayout(this);
+        page.addView(ways, gap(16));
         TextView have = text("", 13, DIM);
-        page.addView(have, gap(4));
-        wallet.ask("balance", (ok, code, message) -> {
-            if (ok != null) {
-                have.setText(coins(ok.optLong("private")) + " " + word("unit.nlz") + " " + word("send.available"));
-            }
-        });
+        page.addView(have, gap(8));
         // Those listed stand over the fields, each with what takes it off; what is typed under them stays.
         LinearLayout paid = listed.isEmpty() ? null : group("send.people");
         EditText to = field(page, "send.to", false), amount = field(page, "send.amount", false);
@@ -1050,6 +1054,42 @@ public final class Main extends Activity {
         to.setText(payee);
         amount.setText(sum);
         memo.setText(said);
+        // What each balance has to pay with, the private one first, once the wallet says.
+        String[] has = {"", ""};
+        Runnable[] from = {null};
+        from[0] = () -> {
+            boolean openly = openly(listed.isEmpty(), to.getText().toString());
+            ways.removeAllViews();
+            ways.addView(toggle("balance.private", "balance.public", !openly, v -> {
+                chosen = false;
+                from[0].run();
+            }, v -> {
+                chosen = true;
+                from[0].run();
+            }), new LinearLayout.LayoutParams(-1, -2));
+            have.setText(has[openly ? 1 : 0]);
+        };
+        from[0].run();
+        to.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+
+            @Override
+            public void onTextChanged(CharSequence text, int start, int before, int count) { }
+
+            @Override
+            public void afterTextChanged(Editable text) {
+                from[0].run();
+            }
+        });
+        wallet.ask("balance", (ok, code, message) -> {
+            if (ok != null) {
+                String end = " " + word("unit.nlz") + " " + word("send.available");
+                has[0] = coins(ok.optLong("private")) + end;
+                has[1] = coins(ok.optLong("public_ready")) + end;
+                from[0].run();
+            }
+        });
         TextView more = plain("send.people.add", v -> {
             List<Payee> all = typed(listed, to, amount, memo);
             if (all != null && all.size() > listed.size()) {
@@ -1068,6 +1108,12 @@ public final class Main extends Activity {
                 review(all);
             }
         }));
+    }
+
+    /** Whether Send pays from the public balance: as the person chose there, else with its card in front on Home, but
+     *  never a private address, whose payer and amount would stand on the chain. `alone` says no others are listed. */
+    private boolean openly(boolean alone, String to) {
+        return chosen != null ? chosen : facing && alone && (to.trim().isEmpty() || Payee.open(to));
     }
 
     /**
@@ -1126,6 +1172,10 @@ public final class Main extends Activity {
         long units = Payee.total(people);
         Payee only = people.get(0);
         boolean several = people.size() > 1;
+        boolean openly = openly(!several, only.to);
+        String from = openly ? "public" : "private";
+        // Public coins paid to a public address are signed for alone: nothing is proven, and it is sent at once.
+        boolean signed = openly && !several && Payee.open(only.to);
         if (several) {
             LinearLayout paid = group("send.people.paid");
             for (int at = 0; at < people.size(); at++) {
@@ -1149,13 +1199,30 @@ public final class Main extends Activity {
                 return;
             }
             char[] passphrase = taken(typed);
-            working();
-            Wallet.Heard heard = (ok, code, message) -> after(() -> finished(ok, code, why(code, message),
-                () -> send(ok != null && ok.has("left") ? Payee.unpaid(people, ok.optLong("left")) : people)));
-            if (several) {
-                wallet.ask("send", heard, "passphrase", passphrase, "people", people.toArray(new Payee[0]));
+            if (signed) {
+                v.setEnabled(false);
+                back = () -> { };
+                // Never on the page: it says that a payment is under way.
+                part = text("", 14, INK);
+                parts = 0;
             } else {
-                wallet.ask("send", heard, "passphrase", passphrase, "to", only.to, "amount", units, "memo", only.memo);
+                working();
+            }
+            Wallet.Heard heard = (ok, code, message) -> after(() -> {
+                if (signed && ok != null && !ok.has("left")) {
+                    centred("sent.title", null);
+                    page.addView(act("nav.home", home -> home()), gap(24));
+                    return;
+                }
+                finished(ok, code, why(code, message),
+                    () -> send(ok != null && ok.has("left") ? Payee.unpaid(people, ok.optLong("left")) : people));
+            });
+            if (several) {
+                wallet.ask("send", heard, "passphrase", passphrase, "from", from, "people",
+                    people.toArray(new Payee[0]));
+            } else {
+                wallet.ask("send", heard, "passphrase", passphrase, "from", from, "to", only.to, "amount", units, "memo",
+                    only.memo);
             }
         });
         go.setEnabled(false);
@@ -1163,6 +1230,10 @@ public final class Main extends Activity {
         buttons(plain("first.back", v -> back.run()), go);
         // The wallet prices the payment; one it would refuse is said here, before any passphrase.
         Wallet.Heard priced = (ok, code, message) -> {
+            // Left or locked meanwhile: another screen is up.
+            if (!card.isAttachedToWindow()) {
+                return;
+            }
             if (ok == null) {
                 wrong(why(code, message));
                 return;
@@ -1176,9 +1247,9 @@ public final class Main extends Activity {
             go.setEnabled(true);
         };
         if (several) {
-            wallet.ask("fee", priced, "for", "send", "people", people.toArray(new Payee[0]));
+            wallet.ask("fee", priced, "for", "send", "from", from, "people", people.toArray(new Payee[0]));
         } else {
-            wallet.ask("fee", priced, "for", "send", "to", only.to, "amount", units);
+            wallet.ask("fee", priced, "for", "send", "from", from, "to", only.to, "amount", units);
         }
     }
 
@@ -1623,7 +1694,8 @@ public final class Main extends Activity {
                 kind = "paid_in".equals(did) ? "rule_paid" : "taken_back".equals(did) ? "rule_back" : "rule_called";
             }
             if ("unshielded".equals(kind) && !own.isEmpty() && !own.contains(item.optString("to"))) {
-                kind = "sent_public";
+                // The private balance paid somebody's public address.
+                kind = "sent";
             }
             long got = item.optLong("got"), amount = item.optLong("amount");
             boolean came = "received".equals(kind) || "mined".equals(kind)
@@ -1717,6 +1789,7 @@ public final class Main extends Activity {
         top.addView(end, new LinearLayout.LayoutParams(0, -2, 1));
         if (tab >= 0) {
             int[] drawn = {R.drawable.ic_scan, R.drawable.ic_gear, R.drawable.ic_lock};
+            String[] called = {"phone.scan", "phone.settings", "phone.settings.lock"};
             Runnable[] goes = {this::scan, this::settings, () -> {
                 wallet.ask("lock", (ok, code, message) -> { });
                 locked();
@@ -1724,6 +1797,7 @@ public final class Main extends Activity {
             for (int at = 0; at < drawn.length; at++) {
                 ImageView round = icon(drawn[at], INK);
                 Runnable go = goes[at];
+                round.setContentDescription(word(called[at]));
                 round.setPadding(dp(10), dp(10), dp(10), dp(10));
                 round.setBackground(pressed(box(CARD, EDGE, 99), 99));
                 round.setOnClickListener(v -> go.run());
@@ -1998,6 +2072,7 @@ public final class Main extends Activity {
             card.setPivotY(0);
         }
         int[] front = {0};
+        facing = false;
         stack(cards, front[0], false);
         float[] down = new float[2];
         boolean[] held = {false};
@@ -2036,6 +2111,7 @@ public final class Main extends Activity {
                         float out = (dx < 0 ? -1 : 1) * wide;
                         ahead.animate().translationX(out).rotation(0).setDuration(140).withEndAction(() -> {
                             front[0] = 1 - front[0];
+                            facing = front[0] == 1;
                             stack(cards, front[0], true);
                         });
                         v.performClick();

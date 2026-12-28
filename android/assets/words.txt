@@ -222,7 +222,7 @@ site.address.other: This request is for an address of another wallet. Sign in on
 site.address: Your address there
 site.answered: Someone else answered this first, not you. Close that page and start again on the site.
 site.asks: The site asks you to approve
-site.behind: Your wallet has not caught up with the network yet. Wait until it says Up to date, then start again on the site.
+site.behind: Your wallet has not caught up with the network yet. Wait until it has, then start again on the site.
 site.close: Close
 site.done: Approved.
 site.draft: The wallet will not sign this: {why}.
@@ -247,7 +247,9 @@ site.yourself: Did you start this yourself, on this site, just now?
 state.block: Block
 state.catching_up: Catching up
 state.network.test: Test network
+state.outdated: Wallet out of date
 state.relays: Through relays
+state.too_old: Cannot read new blocks
 state.unreachable: No connection
 state.up_to_date: Up to date
 unit.nlz: NLZ

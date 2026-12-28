@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.null0z.wallet"
-    android:versionCode="2" android:versionName="0.1">
+    android:versionCode="3" android:versionName="0.1">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- For the code a site shows on another screen. Asked for when it is first scanned; the rest works without. -->

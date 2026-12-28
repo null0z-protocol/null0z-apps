@@ -206,6 +206,8 @@ home.recent: Recent activity
 home.renewing: Moving {amount} NLZ of older coins. Payments wait until it is done.
 home.so_far: so far
 home.stale: Still reading the chain. A recent payment may not show yet.
+home.outdated: The network has moved on to newer rules. Until you update the wallet, it shows no new payments and sends none.
+home.too_old: The wallet cannot read the newest blocks. Check that this app is the latest version and that this computer's clock is right.
 home.unreachable: Cannot reach the network. Check that this computer is online. The wallet keeps trying.
 items.back: Take back
 items.beside: NLZ with it
@@ -531,7 +533,7 @@ site.address.other: This request is for an address of another wallet. Sign in on
 site.address: Your address there
 site.answered: Someone else answered this first, not you. Close that page and start again on the site.
 site.asks: The site asks you to approve
-site.behind: Your wallet has not caught up with the network yet. Wait until it says Up to date, then start again on the site.
+site.behind: Your wallet has not caught up with the network yet. Wait until it has, then start again on the site.
 site.busy: Something else is open in your wallet. Finish it or close it, then start again on the site.
 site.close: Close
 site.draft: The wallet will not sign this: {why}.
@@ -560,8 +562,10 @@ state.node.behind: Your node: block {height} of {all}
 state.node.peer: Your node: 1 peer
 state.node.peers: Your node: {n} peers
 state.node.starting: Your node: starting
+state.outdated: Wallet out of date
 state.reading: Reading your balances
 state.relays: Through relays
+state.too_old: Cannot read new blocks
 state.unreachable: No connection
 state.up_to_date: Wallet up to date
 tray.open: Open

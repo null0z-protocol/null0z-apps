@@ -80,7 +80,7 @@ phone.settings.version: Version
 phone.settings: Settings
 phone.site.marks: The site may ask if this is your wallet. Say yes only if it shows these numbers.
 phone.site.paying: A payment is on its way. Start again on the site when it has gone.
-phone.unread: Still catching up with the network. Try again when Home says Up to date.
+phone.unread: Your wallet is still catching up with the network. Try again once it is done.
 receive.copied: Copied
 receive.share: Share
 rules.add: Add a contract
@@ -142,4 +142,5 @@ sent.some.none: {left} NLZ was not sent and is still in your wallet.
 sent.some.rest: Send what is left
 sent.some.title: Part of the payment went through
 sent.some.waits: {waits} NLZ may still be on its way. Look for it in Activity, and do not pay it again.
+state.behind: Waiting for new blocks
 state.catching_up: Reading new blocks

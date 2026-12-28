@@ -252,6 +252,10 @@ pub enum Chain {
     Read(u64),
     /// The node cannot be reached; the service tries again every ten seconds.
     Unreachable,
+    /// The relays have later blocks that this wallet does not take: it was away too long, or the clock is wrong.
+    TooOld,
+    /// The chain goes on by newer rules than this wallet knows.
+    Outdated,
 }
 
 /// A request's value.
@@ -330,6 +334,8 @@ impl Service {
                             Chain::Read(json.get("height").number().unwrap_or(0))
                         }
                         Some("unreachable") => Chain::Unreachable,
+                        Some("too_old") => Chain::TooOld,
+                        Some("outdated") => Chain::Outdated,
                         _ => Chain::Reading(json.get("height").number(), json.get("end").number()),
                     }),
                     (None, Some("arriving")) => Event::Arriving(arriving(&json).unwrap_or_default()),
@@ -1116,13 +1122,14 @@ pub fn entries(ok: &Json, own: &[&str]) -> Vec<Entry> {
             "mined" => ("activity.kind.mined", true),
             "call" if became == "refused" => ("activity.kind.call_refused", false),
             "call" => ("activity.kind.call", units("got") > 0),
-            "sent" => ("activity.kind.sent", false),
             "moved" => ("activity.kind.moved", false),
             "shielded" => ("activity.kind.shielded", false),
             "unshielded" if item.get("to").text().is_some_and(|to| own.contains(&to)) => {
                 ("activity.kind.unshielded", false)
             }
-            "unshielded" | "sent_public" => ("activity.kind.sent_public", false),
+            // Unshielded to an address not our own: the private balance paid somebody.
+            "sent" | "unshielded" => ("activity.kind.sent", false),
+            "sent_public" => ("activity.kind.sent_public", false),
             _ => return None,
         };
         let state = item.get("state").text()?;
@@ -1300,7 +1307,8 @@ pub mod tests {
             {"kind":"sent_public","id":"9e","amount":60000004,"fee":500,"height":null,"memo":"","state":"dropped","to":"tnlz1shop"},
             {"kind":"shielded","id":"9d","amount":60000003,"fee":500,"height":null,"memo":"","state":"dropped"},
             {"kind":"received","id":"78:1","amount":200000000,"fee":0,"height":28,"memo":"","state":"mined"},
-            {"kind":"moved","id":"34","amount":99999000,"fee":1000,"height":30,"memo":"","state":"mined"}]}"#,
+            {"kind":"moved","id":"34","amount":99999000,"fee":1000,"height":30,"memo":"","state":"mined"},
+            {"kind":"unshielded","id":"36","amount":800000000,"fee":1000,"height":27,"memo":"","state":"mined","to":"tnlz1shop"}]}"#,
         )
         .expect("JSON");
         let entries = entries(&ok, &["tnlz1first", "tnlz1home"]);
@@ -1318,6 +1326,7 @@ pub mod tests {
                 ("activity.kind.sent_public", 60_000_002, None, false),
                 ("activity.kind.received", 200_000_000, Some(28), true),
                 ("activity.kind.moved", 1_000, Some(30), true),
+                ("activity.kind.sent", 800_000_000, Some(27), true),
             ]
         );
         let cancel: Vec<Cancel> = entries.iter().map(|entry| entry.cancel).filter(|is| *is != Cancel::No).collect();
@@ -1326,7 +1335,7 @@ pub mod tests {
         let public: Vec<_> = entries.iter().map(Entry::to_public).collect();
         assert_eq!(
             public,
-            [false, false, false, false, false, false, false, false, true, false],
+            [false, false, false, false, false, false, false, false, true, false, false],
             "which of them came to the public balance"
         );
     }

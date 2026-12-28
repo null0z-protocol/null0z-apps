@@ -197,7 +197,7 @@ impl Payment {
         let kind = match (moved, self.to.is_empty()) {
             (_, true) => "activity.kind.shielded",
             (true, false) => "activity.kind.unshielded",
-            _ if wallet::public(&self.to) => "activity.kind.sent_public",
+            _ if self.public && wallet::public(&self.to) => "activity.kind.sent_public",
             _ => "activity.kind.sent",
         };
         let entry = |person: wallet::Payee| wallet::Entry {
@@ -2468,6 +2468,8 @@ impl App {
             Chain::Read(_) if !self.read() => ("state.reading", style::now().dim),
             Chain::Read(_) => ("state.up_to_date", style::now().green),
             Chain::Unreachable => ("state.unreachable", style::now().warn),
+            Chain::TooOld => ("state.too_old", style::now().warn),
+            Chain::Outdated => ("state.outdated", style::now().warn),
         };
         let quiet = |said: String| text(said).size(13).color(style::now().dim);
         let block = match self.chain {
@@ -2651,7 +2653,7 @@ impl App {
     /// A payment's state as a title and a line. "Nothing left your wallet" is said only of the refusals that come
     /// before a payment leaves; of any other the person is sent to Activity before sending again.
     fn standing(&self) -> (String, &'static str) {
-        const BEFORE: [&str; 7] = ["unread", "funds", "moving", "address", "amount", "memo", "processor"];
+        const BEFORE: [&str; 8] = ["unread", "funds", "moving", "address", "amount", "memo", "processor", "outdated"];
         let code = self.failure.as_ref().map_or("", |refusal| refusal.code.as_str());
         let (title, lead) = match self.screen {
             Screen::Sending => {
@@ -3049,6 +3051,8 @@ impl App {
         let state = match self.chain {
             Chain::Reading(..) if self.balances.is_none() => Some(note(&self.reading("home.reading"))),
             Chain::Unreachable => Some(note(word("home.unreachable"))),
+            Chain::TooOld => Some(note(word("home.too_old"))),
+            Chain::Outdated => Some(note(word("home.outdated"))),
             _ if !self.read() => Some(note(&self.reading("home.stale"))),
             _ => None,
         };
@@ -4190,6 +4194,22 @@ mod tests {
         // Closed before the passphrase, the app keeps neither.
         let app = App::at(std::env::temp_dir().join("null0z-none"));
         assert!(app.words.0.is_empty() && app.born.is_none());
+    }
+
+    /// A wallet that does not take the newest blocks says so on Home, also while an update is needed.
+    #[test]
+    fn a_wallet_too_old_for_the_newest_blocks_says_so() {
+        for (chain, old, state, note) in [
+            (Chain::TooOld, false, "state.too_old", "home.too_old"),
+            (Chain::TooOld, true, "state.too_old", "home.too_old"),
+            (Chain::Outdated, true, "state.outdated", "home.outdated"),
+        ] {
+            let mut app = on(Screen::Home);
+            (app.chain, app.old) = (chain, old);
+            let mut drawn = iced_test::Simulator::with_size(settings(), (1040.0, 664.0), app.view());
+            assert!(drawn.find(word(state)).is_ok() && drawn.find(word(note)).is_ok());
+            assert!(drawn.find(word("state.up_to_date")).is_err());
+        }
     }
 
     #[test]
