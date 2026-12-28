@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.null0z.wallet"
-    android:versionCode="1" android:versionName="0.1">
+    android:versionCode="2" android:versionName="0.1">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- For the code a site shows on another screen. Asked for when it is first scanned; the rest works without. -->
@@ -44,5 +44,8 @@
                 <data android:scheme="https" android:host="null0z.org" android:path="/open" />
             </intent-filter>
         </activity>
+        <!-- Opens what a stranger made, an NFT's card and pictures: in a process of its own that has no file of this
+             app's, no network and no permission. -->
+        <service android:name=".Apart" android:exported="false" android:isolatedProcess="true" />
     </application>
 </manifest>

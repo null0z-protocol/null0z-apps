@@ -1,0 +1,31 @@
+# The program that opens an NFT's files, a project of its own beside the app: what it links reads a stranger's files and
+# is in no program that has the wallet's words. The desktop app starts it, and the phone app too (picture.sh there).
+[package]
+name = "null0z-picture"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+# What a card, a table and a file's name are, and the drawing in whole numbers: the coin's own crate, by path.
+nft = { version = "0.1.0", path = "../../coin/crates/nft" }
+# The three kinds of picture an NFT has. Each is written in Rust with no `unsafe`, and is in the app's own tree already,
+# under resvg. zune-jpeg without the parts for one processor or another, which have it. What stands under them: UNSAFE.md.
+png = "=0.17.16"
+zune-jpeg = { version = "=0.4.21", default-features = false, features = ["std"] }
+image-webp = "=0.2.5"
+
+[profile.dev]
+# A picture of 2,048 by 2,048 pixels takes seconds unoptimized, and is given two.
+opt-level = 3
+
+[profile.release]
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

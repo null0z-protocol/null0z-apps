@@ -40,6 +40,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.json.JSONArray;
@@ -69,6 +70,8 @@ public final class Main extends Activity {
     private static final int LONGEST = 8192;
     /** What stands before a request in a link of the kind Android gives to this app alone (AndroidManifest.xml). */
     private static final String OPEN = "https://null0z.org/open#";
+    /** The page the app's releases are on. */
+    private static final String DOWNLOADS = "https://null0z.org/downloads";
     /** Units in one NLZ. */
     private static final long COIN = 100_000_000L;
     /** How long the app may be out of sight, in milliseconds, before it locks the wallet when it is back. */
@@ -98,6 +101,15 @@ public final class Main extends Activity {
     /** The chain's state as the wallet last said it (`up_to_date`, `catching_up`, `unreachable`) and its block. */
     private String state = "catching_up";
     private long block = -1;
+    /** Whether the network runs newer rules than this app: it needs an update. */
+    private boolean old;
+    /** The pictures of the NFTs looked at since the wallet was opened, by what each NFT says. */
+    final Map<String, Picture> pictures = new LinkedHashMap<String, Picture>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Picture> eldest) {
+            return size() > Picture.KEPT;
+        }
+    };
     /** Which screen reads the wallet again when the chain moves; null when none does. */
     Runnable again;
     /** Where the phone's Back goes from the screen that shows; null where it leaves the app. */
@@ -556,6 +568,7 @@ public final class Main extends Activity {
     /** The lock, or the first run if there is no wallet to open. */
     private void locked() {
         unshown();
+        pictures.clear();
         if (!new File(folder, "words").exists()) {
             setup();
             return;
@@ -922,6 +935,14 @@ public final class Main extends Activity {
         chain.setPadding(dp(8), 0, 0, 0);
         status.addView(chain);
         page.addView(status, gap(4));
+        TextView update = plain("update.needed", v -> {
+            try {
+                startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(DOWNLOADS)));
+            } catch (android.content.ActivityNotFoundException none) {
+                ((TextView) v).setText("null0z.org/downloads");
+            }
+        });
+        page.addView(update, gap(12));
         TextView held = text(last[0], 40, HEAD), shown = text(last[1], 40, HEAD);
         View[] cards = {balance(0, held, v -> cardEdit(0, this::home)), balance(1, shown, v -> cardEdit(1, this::home))};
         page.addView(deck(cards, which -> cardEdit(which, this::home)), gap(28));
@@ -944,9 +965,11 @@ public final class Main extends Activity {
         recent.setOrientation(LinearLayout.VERTICAL);
         page.addView(recent);
         again = () -> {
+            update.setVisibility(old ? View.VISIBLE : View.GONE);
             dot.setBackground(box("up_to_date".equals(state) ? GREEN : "unreachable".equals(state) ? WARN : DIM, 0, 99));
-            chain.setText(word("state." + state) + (block < 0 ? "" : "  \u00b7  " + word("state.block") + " " + block)
-                + "  \u00b7  " + word("state.network.test"));
+            // While an update is needed, nothing is called up to date beside it.
+            chain.setText((old && "up_to_date".equals(state) ? "" : word("state." + state) + "  \u00b7  ")
+                + (block < 0 ? "" : word("state.block") + " " + block + "  \u00b7  ") + word("state.network.test"));
             wallet.ask("balance", (ok, code, message) -> {
                 if (ok == null) {
                     return;
@@ -1586,19 +1609,25 @@ public final class Main extends Activity {
             if ("dropped".equals(was)) {
                 continue;
             }
-            // A token's or an NFT's line: `got` came to the public balance, `amount` left it.
+            // A token's or an NFT's line: `got` came to the balance, `amount` left it.
             boolean thing = "item".equals(kind), mined = "mined".equals(was);
             // A call to a contract, made with another program of the same wallet: what left or came, or a no and its fee.
             boolean call = "call".equals(kind);
             if (call && "refused".equals(item.optString("did"))) {
                 kind = "call_refused";
             }
+            // A private contract paid into, called, or left with what was paid in.
+            boolean ruled = "rule".equals(kind);
+            if (ruled) {
+                String did = item.optString("did");
+                kind = "paid_in".equals(did) ? "rule_paid" : "taken_back".equals(did) ? "rule_back" : "rule_called";
+            }
             if ("unshielded".equals(kind) && !own.isEmpty() && !own.contains(item.optString("to"))) {
                 kind = "sent_public";
             }
             long got = item.optLong("got"), amount = item.optLong("amount");
             boolean came = "received".equals(kind) || "mined".equals(kind)
-                || call && got > 0 || thing && (got > 0 || "came".equals(item.optString("did")) && amount == 0);
+                || (call || ruled) && got > 0 || thing && (got > 0 || "came".equals(item.optString("did")) && amount == 0);
             // A move within the private balance costs the fee alone, and so does an NFT given away.
             long units = got > 0 ? got : amount == 0 || "moved".equals(kind) ? item.optLong("fee") : amount;
             LinearLayout row = new LinearLayout(this);
@@ -1612,7 +1641,10 @@ public final class Main extends Activity {
             what.setOrientation(LinearLayout.VERTICAL);
             what.setPadding(dp(14), 0, dp(8), 0);
             what.addView(text(thing ? became(item) : word("activity.kind." + kind), 15, INK));
-            String memo = thing ? whose(item) : item.optString("memo");
+            String memo = item.optString("memo");
+            if (thing || ruled && Items.known(item)) {
+                memo = whose(item) + (memo.isEmpty() ? "" : " \u00b7 " + memo);
+            }
             String under = mined ? word("activity.block") + " " + item.optLong("height") : word("activity.state.waiting");
             TextView sub = text(memo.isEmpty() ? under : memo + " · " + under, 13, DIM);
             sub.setSingleLine();
@@ -1874,6 +1906,9 @@ public final class Main extends Activity {
                 wrong(word("error.ended.paying"));
             }
             return;
+        }
+        if ("update".equals(told.optString("event"))) {
+            old = told.optBoolean("needed");
         }
         state = told.optString("state", state);
         block = told.isNull("height") ? block : told.optLong("height");

@@ -20,6 +20,9 @@ activity.kind.call_refused: Refused by a contract
 activity.kind.mined: Mined a block
 activity.kind.moved: Moved within private
 activity.kind.received: Received
+activity.kind.rule_back: Took back from a private contract
+activity.kind.rule_called: Called a private contract
+activity.kind.rule_paid: Paid into a private contract
 activity.kind.sent: Sent
 activity.kind.sent_public: Sent publicly
 activity.kind.shielded: Moved to private
@@ -228,6 +231,9 @@ items.offer.unknown: The wallet cannot tell what this offer sells, so it cannot 
 items.offer.wrong: This is no whole offer of this network.
 items.offer: Offer
 items.offers: For sale in public
+items.picture.asked: Loading
+items.picture.load: Load from {site}
+items.picture.none: No picture
 items.price: Price
 items.private: Make private
 items.public.seen: Others can see it arrive at this address, and where it goes after that.
@@ -561,6 +567,7 @@ state.up_to_date: Wallet up to date
 tray.open: Open
 tray.quit: Quit
 unit.nlz: NLZ
+update.needed: Update needed
 wait.hours: {n} hours
 wait.minutes: {n} minutes
 waits.activity: See activity

@@ -1,7 +1,9 @@
 //! The wallet's tokens and NFTs, private and public: their list, one of them, and what is done with it. Of what a maker
-//! wrote only a token's name shows, and never without the issuer's address, since anyone can name a token NLZ.
+//! wrote a token's name shows, and in a frame of its own what an NFT's card says beside its picture; never without the
+//! issuer's address, since anyone can name a token NLZ.
 
 use crate::cancel::Why;
+use crate::picture::{self, Look, Looked, Pictures};
 use crate::wallet::{self, Refusal, Secret, Service, Thing, Value};
 use crate::words::said;
 use crate::{App, Message, Screen, beneath, cap, icon, labelled, line, note, off, short, style, word};
@@ -53,6 +55,10 @@ pub struct Item {
     offer: String,
     /// Who sells it, in a public offer.
     seller: String,
+    /// What an NFT says, in hex, by which its picture is known.
+    data: String,
+    /// Where its files are, or nothing.
+    from: String,
 }
 
 impl Item {
@@ -74,6 +80,8 @@ impl Item {
             waits: matches!(json.get("waits"), Json::Bool(true)),
             offer: text("offer"),
             seller: text("seller"),
+            data: text("object"),
+            from: json.get("nft").get("from").text().unwrap_or_default().to_owned(),
         }
     }
 
@@ -316,6 +324,8 @@ pub struct Items {
     beyond: u64,
     picked: Option<Item>,
     asking: Option<Asking>,
+    /// The pictures of the NFTs that were opened.
+    pictures: Pictures,
     /// What came of the last thing done.
     told: Option<String>,
 }
@@ -327,6 +337,10 @@ pub enum Step {
     Listed(Lists),
     /// One opened.
     Pick(Item),
+    /// The picture of one asked for.
+    Look(Item),
+    /// What the NFT with this data shows, if it can be had.
+    Looked(String, Option<Look>),
     /// More of each list.
     More,
     /// The offer of one for sale, for the clipboard.
@@ -362,6 +376,7 @@ impl Step {
             self,
             Self::Listed(_)
                 | Self::Copied(_)
+                | Self::Looked(..)
                 | Self::Own(_)
                 | Self::Rested(_)
                 | Self::Read(..)
@@ -434,6 +449,9 @@ impl App {
                 }
             }
             (Step::Pick(item), None) => (self.items.picked, self.items.told) = (Some(item), None),
+            // The maker's address learns that someone looks, so nothing is asked of it before the button that names it.
+            (Step::Look(item), None) => return self.items_look(item),
+            (Step::Looked(data, look), _) => self.items.pictures.had(&data, look),
             (Step::More, None) => {
                 self.items.beyond += PART;
                 return self.items_read();
@@ -512,6 +530,18 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+
+    /// Has the picture of `item` fetched and drawn, unless it is here or on its way.
+    fn items_look(&mut self, item: Item) -> Task<Message> {
+        if item.from.is_empty() || !self.items.pictures.asks(&item.data) {
+            return Task::none();
+        }
+        let look = move || {
+            let look = picture::look(&item.data, &item.from);
+            (item.data, look)
+        };
+        Task::perform(off(look), |(data, look)| Message::Items(Step::Looked(data, look)))
     }
 
     /// Half a second on, reads the offer or prices the order if the fields still stand as now: typing does not run the
@@ -621,7 +651,8 @@ impl App {
     }
 
     fn item_row<'a>(&'a self, item: &'a Item) -> Element<'a, Message> {
-        let ring = container(icon("card", 18.0, style::now().dim)).style(style::ring).center_x(40).center_y(40);
+        let ring = || container(icon("card", 18.0, style::now().dim)).style(style::ring).center_x(40).center_y(40);
+        let small = self.items.pictures.small(&item.data).unwrap_or_else(|| ring().into());
         let mut under = Vec::new();
         under.extend(item.known().then(|| short(&item.thing.issuer)));
         under.extend((!item.marks.is_empty()).then(|| item.marks.clone()));
@@ -636,7 +667,7 @@ impl App {
             .push((!under.is_empty()).then(|| beneath(under.join(" \u{b7} "))))
             .width(Length::Fill);
         let picked = self.items.picked.as_ref().is_some_and(|picked| picked.is(item));
-        button(row![ring, named, beneath(stands)].spacing(12).align_y(Alignment::Center))
+        button(row![small, named, beneath(stands)].spacing(12).align_y(Alignment::Center))
             .style(style::nav(picked))
             .padding([10, 12])
             .width(Length::Fill)
@@ -654,6 +685,8 @@ impl App {
         let name = text(self.item_name(item)).size(20).font(style::BOLD).color(style::now().head);
         let page = column![name]
             .push(self.item_lines(item))
+            // Under whose it is: no words of the maker's, however long, push that off the page.
+            .push(self.item_picture(item))
             .push(line("activity.detail.into", word(held).to_owned()))
             .push((item.held == Held::Private).then(|| line("items.beside", self.nlz(item.coins))))
             .spacing(14);
@@ -670,6 +703,25 @@ impl App {
         let acts = acts.map(|act| wide(act.word(), Step::Ask(*act, Some(item.clone()))).into());
         let page = page.push(column![].push(copy).push(Column::with_children(acts).spacing(8)).spacing(8));
         container(page).style(style::card).padding(24).width(Length::FillPortion(3)).into()
+    }
+
+    /// The picture of an NFT, or the button that has it fetched, which says from where: that site learns someone looks at it.
+    fn item_picture<'a>(&'a self, item: &'a Item) -> Option<Element<'a, Message>> {
+        let site = item.from.strip_prefix("https://")?.split('/').next()?;
+        let looked = self.items.pictures.of(&item.data);
+        if let Some(Looked::Had(look)) = looked {
+            return Some(look.framed());
+        }
+        if matches!(looked, Some(Looked::Asked)) {
+            return Some(note(word("items.picture.asked")));
+        }
+        let load = text(said("items.picture.load", &[("site", site)])).wrapping(text::Wrapping::WordOrGlyph);
+        let load = button(load.width(Length::Fill).align_x(Alignment::Center))
+            .style(style::plain)
+            .padding([10, 16])
+            .width(Length::Fill)
+            .on_press(Message::Items(Step::Look(item.clone())));
+        Some(column![].push(looked.map(|_| note(word("items.picture.none")))).push(load).spacing(8).into())
     }
 
     /// What it is, whose, its marks and its price: the wallet's own lines, with no word of the maker's but a token's name.
@@ -760,8 +812,12 @@ pub mod tests {
     use iced_test::simulator;
 
     /// The pictures of this: the page with one opened, and the dialogs.
-    pub const SCREENS: [(Screen, &str); 7] = [
+    pub const SCREENS: [(Screen, &str); 11] = [
         (Screen::Items, "items"),
+        (Screen::Items, "items-picture"),
+        (Screen::Items, "items-picture-long"),
+        (Screen::Items, "items-picture-load"),
+        (Screen::Items, "items-picture-none"),
         (Screen::Items, "items-none"),
         (Screen::Items, "items-sold"),
         (Screen::Items, "items-give"),
@@ -794,7 +850,8 @@ pub mod tests {
         let own = |marks: &str| format!(r#""issuer":"{MAKER}","marks":"{marks}""#);
         let oars = r#""token":{"name":"Oars","amount":"240"},"object":null,"nft":null"#;
         let nft = |n: u64| {
-            format!(r#""token":null,"object":"82","nft":{{"kind":2,"number":{n},"card":"05","from":"files.example"}}"#)
+            let is = format!(r#"{{"kind":2,"number":{n},"card":"05","from":"https://files.example/boats/"}}"#);
+            format!(r#""token":null,"object":"82{n:04x}","nft":{is}"#)
         };
         let private = |place: u64, price: &str, rest: &str| {
             format!(
@@ -861,9 +918,18 @@ pub mod tests {
         app.items.lists = Some(if name == "items-none" { Lists::default() } else { lists() });
         app.items.picked = match name {
             "items-none" => None,
-            "items-sold" => Some(one("7")),
+            "items-sold" | "items-picture-load" => Some(one("7")),
+            "items-picture" | "items-picture-long" => Some(one("ab:0")),
+            "items-picture-none" => Some(one("ab:3")),
             _ => Some(one("4")),
         };
+        let look = if name == "items-picture-long" { picture::tests::told() } else { picture::tests::boat() };
+        for (code, look) in [("ab:0", Some(look)), ("ab:3", None)] {
+            let data = one(code).data;
+            if name.starts_with("items-picture") && app.items.pictures.asks(&data) {
+                app.items.pictures.had(&data, look);
+            }
+        }
         app.items.told = (name == "items-sold").then(|| said("items.copy.lacks", &[("n", "120")]));
         let private = "nlzt0s5b89ef2971143eb0b453cd11abe0e5f37cbfae6fa1ba2e6e85d8";
         app.items.asking = match name {
@@ -915,6 +981,21 @@ pub mod tests {
         app.calls.retain(|call| call != "item-shield");
         let _ = app.items_step(Step::Pick(one("ab:0")));
         assert!(simulator(app.view()).find(word("items.private")).is_err());
+    }
+
+    #[test]
+    fn a_makers_address_is_asked_by_its_button_alone() {
+        // One held in private, one in public and one for sale.
+        for code in ["7", "ab:0", "ab:3"] {
+            let (mut app, item) = (app(), one(code));
+            let _ = app.items_step(Step::Pick(item.clone()));
+            assert!(app.items.pictures.of(&item.data).is_none(), "{code} is opened and nothing asked for");
+            let site = item.from.split('/').nth(2).unwrap();
+            let load = said("items.picture.load", &[("site", site)]);
+            assert!(simulator(app.view()).find(load.as_str()).is_ok(), "{code}");
+            let _ = app.items_step(Step::Look(item.clone()));
+            assert!(matches!(app.items.pictures.of(&item.data), Some(Looked::Asked)), "{code}");
+        }
     }
 
     #[test]

@@ -15,12 +15,14 @@ Issues and pull requests go to [null0z-protocol/null0z](https://github.com/null0
 - Send, Receive, Move between the private and the public balance, and Activity; running a node, mining
   and running a relay.
 - Lists tokens and NFTs, and gives, sells and buys them; follows private contracts, pays into them and calls them.
+- Shows an NFT's picture and what its card says. The files come from its maker's address and are opened by a program
+  apart, [`picture`](picture), which has none of the wallet's words.
 - Signs in to a site, or approves what a site asks, from the site's `nlz:` link. On Windows the app notes itself as the
   program that opens such links, for the current user.
 
 ## Building
 
-The app links one crate of the coin, `rpc`, by path, so a clone of
+The app links one crate of the coin, `rpc`, by path, and the program for pictures another, `nft`, so a clone of
 [null0z](https://github.com/null0z-protocol/null0z) sits beside this one in a folder named `coin`:
 
 ```
@@ -28,9 +30,11 @@ git clone https://github.com/null0z-protocol/null0z coin
 git clone https://github.com/null0z-protocol/null0z-apps
 cd null0z-apps
 cargo build --release
+cargo build --release --manifest-path picture/Cargo.toml
 ```
 
-The program is `null0z`. It expects the coin's `wallet` and `node` programs in the same folder.
+The program is `null0z`. It expects the coin's `wallet` and `node` programs in the same folder, and `null0z-picture` from
+`picture/target/release`; without that one an NFT shows no picture.
 
 ## Security
 

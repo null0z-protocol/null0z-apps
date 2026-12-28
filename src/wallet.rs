@@ -234,6 +234,8 @@ pub enum Event {
     Arriving(Vec<Entry>),
     /// The step a payment is at, counted from 0: made ready, proven or signed, sent.
     Step(usize),
+    /// Whether a relay with a bond runs a newer protocol than the wallet, which then needs an update.
+    Update(bool),
     /// It sat idle and wiped what it kept.
     Locked,
     /// It ended.
@@ -331,6 +333,7 @@ impl Service {
                         _ => Chain::Reading(json.get("height").number(), json.get("end").number()),
                     }),
                     (None, Some("arriving")) => Event::Arriving(arriving(&json).unwrap_or_default()),
+                    (None, Some("update")) => Event::Update(matches!(json.get("needed"), rpc::Json::Bool(true))),
                     (None, Some("locked")) => Event::Locked,
                     _ => continue,
                 };
@@ -970,6 +973,8 @@ pub struct Thing {
     pub issuer: String,
     /// What was asked for it, in units, or 0.
     pub price: u64,
+    /// Whether it was done in the private balance.
+    pub private: bool,
 }
 
 /// How far a public payment is cancelled ([`cancel`]).
@@ -989,10 +994,10 @@ pub enum Cancel {
 impl Entry {
     /// Whether what came in is in the public balance: a coin there goes by its transaction's ID and its place in it,
     /// `<txid>:<place>`, a private one by a number; the relays confirm public payments alone, and tokens, NFTs
-    /// and what a contract pays are public.
+    /// and what a contract pays are public unless the wallet says otherwise.
     pub fn to_public(&self) -> bool {
-        let call = self.kind == "activity.kind.call";
-        self.came && (self.relays.is_some() || self.id.contains(':') || self.thing.is_some() || call)
+        let open = self.thing.as_ref().map_or(self.kind == "activity.kind.call", |thing| !thing.private);
+        self.came && (self.relays.is_some() || self.id.contains(':') || open)
     }
 
     /// What it was, in the app's words.
@@ -1064,6 +1069,16 @@ fn did(became: &str) -> &'static str {
     }
 }
 
+/// What was done with a private contract, as a name in the words file.
+#[rustfmt::skip]
+fn ruled(became: &str) -> &'static str {
+    match became {
+        "paid_in"    => "activity.kind.rule_paid",
+        "taken_back" => "activity.kind.rule_back",
+        _            => "activity.kind.rule_called",
+    }
+}
+
 /// The token or the NFT of an `item` line.
 pub fn thing(item: &Json) -> Thing {
     let (token, text) = (item.get("token"), |json: &Json| json.text().map(str::to_owned));
@@ -1072,6 +1087,7 @@ pub fn thing(item: &Json) -> Thing {
         token: text(token.get("amount")).zip(text(token.get("name"))),
         issuer: text(item.get("issuer")).unwrap_or_default(),
         price: item.get("price").number().unwrap_or(0),
+        private: matches!(item.get("private"), Json::Bool(true)),
     }
 }
 
@@ -1095,6 +1111,7 @@ pub fn entries(ok: &Json, own: &[&str]) -> Vec<Entry> {
         let became = item.get("did").text().unwrap_or_default();
         let (kind, came) = match item.get("kind").text()? {
             "item" => (did(became), units("got") > 0 || became == "came" && units("amount") == 0),
+            "rule" => (ruled(became), units("got") > 0),
             "received" => ("activity.kind.received", true),
             "mined" => ("activity.kind.mined", true),
             "call" if became == "refused" => ("activity.kind.call_refused", false),
@@ -1121,7 +1138,7 @@ pub fn entries(ok: &Json, own: &[&str]) -> Vec<Entry> {
         (state != "dropped" || cancel == Cancel::Done).then(|| Entry {
             id: id.to_owned(),
             kind,
-            thing: kind.starts_with("activity.item.").then(|| thing(item)),
+            thing: (kind.starts_with("activity.item.") || item.get("issuer").text().is_some()).then(|| thing(item)),
             amount: match kind {
                 // A move between the wallet's own pools costs it the fee alone, and so does an NFT given away.
                 "activity.kind.moved" => units("fee"),
@@ -1144,7 +1161,7 @@ pub fn entries(ok: &Json, own: &[&str]) -> Vec<Entry> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -1333,6 +1350,49 @@ mod tests {
                 ("Refused by a contract".to_owned(), 5_000, false),
             ]
         );
+    }
+
+    /// What the wallet lists of private purchases and private contracts.
+    pub fn in_private() -> Vec<Entry> {
+        let nft = r#""issuer":"tnlz1maker","marks":"","token":null,"object":"88","nft":{"kind":8,"number":412,"card":"","from":""}"#;
+        let line = |kind: &str, [amount, got, price]: [u64; 3], rest: &str| {
+            format!(
+                r#"{{{kind},"private":true,"id":"ab","amount":{amount},"got":{got},"fee":2000,"price":{price},"memo":"","height":40,"state":"mined","with":null{rest}}}"#
+            )
+        };
+        let lines = [
+            line(r#""kind":"item","did":"bought""#, [499_970_000, 0, 500_000_000], &format!(",{nft}")),
+            line(r#""kind":"item","did":"given""#, [30_000, 0, 0], ""),
+            line(r#""kind":"item","did":"back""#, [0, 40_000, 0], &format!(",{nft}")),
+            line(r#""kind":"rule","did":"paid_in""#, [250_000_000, 0, 0], ""),
+            line(r#""kind":"rule","did":"called""#, [0, 70_000_000, 0], &format!(",{nft}")),
+            line(r#""kind":"rule","did":"called""#, [0, 0, 0], ""),
+            line(r#""kind":"rule","did":"taken_back""#, [0, 90_000_000, 0], ""),
+        ];
+        let ok = rpc::parse(&format!(r#"{{"items":[{}]}}"#, lines.join(","))).expect("JSON");
+        entries(&ok, &["tnlz1home"])
+    }
+
+    /// A private purchase and a private contract say what they are, with what left the private balance or came to it.
+    #[test]
+    fn what_was_done_in_private_has_a_line_of_its_own() {
+        let entries = in_private();
+        let shown: Vec<_> = entries.iter().map(|entry| (entry.title(), entry.amount, entry.came)).collect();
+        let shown: Vec<_> = shown.iter().map(|(title, amount, came)| (title.as_str(), *amount, *came)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("Bought NFT 412", 499_970_000, false),
+                ("Sent an NFT", 30_000, false),
+                ("Took back NFT 412", 40_000, true),
+                ("Paid into a private contract", 250_000_000, false),
+                ("Called a private contract", 70_000_000, true),
+                ("Called a private contract", 2_000, false),
+                ("Took back from a private contract", 90_000_000, true),
+            ]
+        );
+        assert!(!entries.iter().any(Entry::to_public), "all of it in the private balance");
+        assert_eq!(entries[4].thing.as_ref().and_then(|thing| thing.number), Some(412), "what the contract gave");
     }
 
     #[test]

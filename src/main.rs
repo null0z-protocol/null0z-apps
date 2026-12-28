@@ -8,12 +8,14 @@
 
 mod aside;
 mod cancel;
+mod files;
 mod help;
 mod icon;
 mod items;
 mod look;
 mod node;
 mod people;
+mod picture;
 mod private;
 mod relay;
 #[cfg(feature = "public-test-network")]
@@ -278,6 +280,8 @@ enum Message {
     Event(u64, wallet::Event),
     /// Text for the clipboard.
     Copy(String),
+    /// Open the page the releases are on.
+    Download,
     /// Forget the passphrase and lock the wallet.
     Lock,
     /// Hide the amounts, or show them again.
@@ -498,6 +502,8 @@ struct App {
     all: Option<u64>,
     /// How the wallet stands with the chain.
     chain: Chain,
+    /// Whether the network runs newer rules than this app: it needs an update.
+    old: bool,
     /// The first-run screen, or Locked, whose wallet program is at work: its button waits for it.
     busy: Option<Screen>,
     /// On Locked: whether the passphrase typed is kept once it opens the wallet; and whether the one Open is
@@ -627,6 +633,7 @@ impl App {
             moved: None,
             touched: std::time::Instant::now(),
             chain: Chain::Reading(None, None),
+            old: false,
             busy: None,
             #[cfg(feature = "public-test-network")]
             remember: (false, false),
@@ -1051,6 +1058,7 @@ impl App {
                 return Some(self.halt(After::Off));
             }
             Message::Asking(asking) => self.asking = asking,
+            Message::Download => download(),
             Message::Mining(mine) => {
                 self.node.1 = mine;
                 return Some(self.again());
@@ -1599,6 +1607,10 @@ impl App {
                 self.relist(|app| app.arriving = list);
                 self.confirm();
                 Task::batch([self.reads(self.screen), again()])
+            }
+            wallet::Event::Update(needed) => {
+                self.old = needed;
+                again()
             }
             wallet::Event::Step(at) => {
                 self.at = at;
@@ -2307,9 +2319,8 @@ impl App {
         column![narrow, column![cap("first.pass.folder"), path].spacing(8)].spacing(16).into()
     }
 
-    /// The app once open: the side list of screens, then the screen under its title and the buttons every screen
-    /// has.
-    fn opened(&self) -> Element<'_, Message> {
+    /// The side list: every screen the wallet has, and how it stands with the chain.
+    fn side(&self) -> Element<'_, Message> {
         let entry = |screen: Screen, name: &'static str, drawn: &'static str| {
             let current = self.screen == screen || screen == self.from && self.paying();
             let colour = if current { style::now().ink } else { style::now().muted };
@@ -2319,10 +2330,8 @@ impl App {
                 .width(Length::Fill)
                 .on_press(Message::Go(screen))
         };
-        // Close enough for every entry and the state under them to show in the lowest window.
         let group = |name: &'static str| container(cap(name)).padding(padding::top(10).left(12).bottom(4));
-        let side = column![
-            container(mark()).padding(padding::left(12).bottom(10)),
+        let list = column![
             group("nav.group.wallet"),
             entry(Screen::Home, "nav.home", "home"),
             entry(Screen::Send, "nav.send", "up"),
@@ -2341,11 +2350,20 @@ impl App {
         .push(self.runs().then(|| entry(Screen::Node, "nav.node", "node")))
         .push((!self.runs()).then(|| entry(Screen::Node, "nav.run", "power")))
         .push(self.relays().then(|| entry(Screen::Relay, "nav.relay", "relay")))
-        .push(space().height(Length::Fill))
-        .push(container(space()).width(Length::Fill).height(1).style(style::fill(style::now().line)))
-        .push(self.state())
         .spacing(2)
-        .padding(padding::top(24).left(12).right(12).bottom(20));
+        .padding(padding::left(12).right(12));
+        let line = container(space()).width(Length::Fill).height(1).style(style::fill(style::now().line));
+        let state = column![line, self.state()].spacing(2).padding(padding::left(12).right(12));
+        // What the lowest window has no room for scrolls; the state under it always shows.
+        column![container(mark()).padding(padding::left(24).bottom(10)), scrollable(list).height(Length::Fill), state]
+            .spacing(2)
+            .padding(padding::top(24).bottom(20))
+            .into()
+    }
+
+    /// The app once open: the side list of screens, then the screen under its title and the buttons every screen
+    /// has.
+    fn opened(&self) -> Element<'_, Message> {
         let round = |drawn: &'static str, pressed: Message| {
             button(icon(drawn, 18.0, style::now().ink))
                 .style(style::plain)
@@ -2406,7 +2424,7 @@ impl App {
         let screen = column![screen].push(error).spacing(24).max_width(1080);
         let page = column![top, scrollable(screen.padding(padding::left(40).right(40).bottom(40)))];
         let whole = row![
-            container(side).style(style::side).width(232).height(Length::Fill),
+            container(self.side()).style(style::side).width(232).height(Length::Fill),
             container(page).width(Length::Fill),
         ];
         match self.dialog() {
@@ -2476,16 +2494,25 @@ impl App {
                 None => word("state.node.starting").to_owned(),
             },
         });
-        column![
+        // While an update is needed, nothing is called up to date beside it.
+        let state = (!self.old || state != "state.up_to_date").then(|| {
             row![container(space()).width(8).height(8).style(style::fill(lit)), text(word(state)).size(13)]
                 .spacing(8)
-                .align_y(Alignment::Center),
-        ]
-        .push((!parts.is_empty()).then(|| quiet(parts.join(" · "))))
-        .push(node.map(quiet))
-        .push(quiet(word("state.network.test").to_owned()))
-        .spacing(6)
-        .padding(padding::top(16).left(12))
+                .align_y(Alignment::Center)
+        });
+        column![]
+            .push(state)
+            .push(self.old.then(|| {
+                button(text(word("update.needed")).size(13))
+                    .style(style::plain)
+                    .padding([8, 14])
+                    .on_press(Message::Download)
+            }))
+            .push((!parts.is_empty()).then(|| quiet(parts.join(" · "))))
+            .push(node.map(quiet))
+            .push(quiet(word("state.network.test").to_owned()))
+            .spacing(6)
+            .padding(padding::top(16).left(12))
     }
 
     /// Send: the payment's fields, and beside them its review with the button that sends it.
@@ -2961,7 +2988,7 @@ impl App {
                 .push(entry.thing.as_ref().map(|thing| {
                     column![]
                         .push(thing.token.as_ref().map(|token| line("activity.token", self.of_token(token))))
-                        .push(line("activity.issuer", short(&thing.issuer)))
+                        .push((!thing.issuer.is_empty()).then(|| line("activity.issuer", short(&thing.issuer))))
                         .push((thing.price > 0).then(|| {
                             let price = self.amount(wallet::coins(thing.price));
                             line("activity.price", format!("{price} {}", word("unit.nlz")))
@@ -3136,7 +3163,9 @@ impl App {
             (Some(relays), _) => told(relays),
             (None, Some(thing)) => {
                 let token = thing.token.as_ref().map(|token| self.of_token(token));
-                token.into_iter().chain([short(&thing.issuer)]).collect::<Vec<_>>().join(" \u{b7} ")
+                // None of what the wallet does not know.
+                let issuer = (!thing.issuer.is_empty()).then(|| short(&thing.issuer));
+                token.into_iter().chain(issuer).collect::<Vec<_>>().join(" \u{b7} ")
             }
             (None, None) => entry.memo.clone(),
         }
@@ -3300,6 +3329,20 @@ const fn quiet(message: &Message) -> bool {
 fn listen(service: &Service) -> Task<Message> {
     let (run, events) = (service.run, service.events());
     Task::perform(off(move || wallet::event(&events)), move |event| Message::Event(run, event))
+}
+
+/// Opens the page the app's releases are on in the person's own browser: always this address, none that was told, by
+/// the system's own program, on Windows at its place.
+fn download() {
+    let mut opener = if cfg!(windows) {
+        let Some(root) = std::env::var_os("SystemRoot") else { return };
+        let mut handler = std::process::Command::new(std::path::Path::new(&root).join("System32").join("rundll32.exe"));
+        handler.arg("url.dll,FileProtocolHandler");
+        handler
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    let _ = opener.arg("https://null0z.org/downloads").spawn();
 }
 
 /// The window's close button, heard whatever the app shows.
@@ -3555,6 +3598,7 @@ mod tests {
             moved: None,
             touched: std::time::Instant::now(),
             chain: if screen == Screen::Failed { Chain::Unreachable } else { Chain::Read(784) },
+            old: false,
             busy: None,
             #[cfg(feature = "public-test-network")]
             remember: (false, false),
@@ -4058,6 +4102,15 @@ mod tests {
     }
 
     #[test]
+    fn an_update_is_asked_for_while_the_wallet_says_so() {
+        let mut app = on(Screen::Home);
+        for needed in [true, false] {
+            let _ = app.told(wallet::Event::Update(needed));
+            assert_eq!(app.old, needed);
+        }
+    }
+
+    #[test]
     fn a_payment_sent_after_the_wallet_locked_opens_nothing() {
         let mut app = on(Screen::Sending);
         let (entries, sent) = (app.activity.0.clone(), app.payment.0.clone());
@@ -4403,6 +4456,7 @@ mod tests {
             "home-stale" | "activity-stale" => app.fresh = (false, false),
             "activity-unread" => (app.fresh, app.activity.0) = ((false, false), Vec::new()),
             "activity-things" | "home-things" => (app.activity.0, app.activity.2) = (things(), Some(5)),
+            "activity-private" => (app.activity.0, app.activity.2) = (wallet::tests::in_private(), Some(0)),
             "move-waiting" => (app.shielding, app.public_ready) = (true, 4_000_000_000),
             _ => {}
         }
@@ -4474,6 +4528,36 @@ mod tests {
         app
     }
 
+    /// The app as `posed`; with `-update` after the name while an update is needed, with `-full-update` with every entry
+    /// of the side list and a node running too.
+    fn pictured(screen: Screen, name: &str) -> App {
+        let Some(posed_as) = name.strip_suffix("-update") else { return posed(screen, name) };
+        let full = posed_as.strip_suffix("-full");
+        let mut app = posed(screen, full.unwrap_or(posed_as));
+        app.old = true;
+        if full.is_some() {
+            app.calls.extend(["items", "rule-list"].into_iter().chain(relay::CALLS).map(str::to_owned));
+            (app.node.0, app.node.2) = (Some(ended()), node::seen(&log_drawn()));
+        }
+        app
+    }
+
+    /// An update needed is said, and its button pressed, in the lowest window too, however long the side list is.
+    #[test]
+    fn an_update_needed_shows_in_the_lowest_window() {
+        for name in ["home-update", "home-full-update"] {
+            let app = pictured(Screen::Home, name);
+            let mut drawn = iced_test::Simulator::with_size(settings(), (1040.0, 664.0), app.view());
+            assert!(drawn.find(word("state.up_to_date")).is_err(), "{name}: up to date beside an update needed");
+            for line in ["state.network.test", "update.needed"] {
+                // A whole line of text is 16.9 high.
+                let seen = drawn.click(word(line)).expect("in sight").visible_bounds();
+                assert!(seen.is_some_and(|seen| seen.height > 16.0), "{name}, {line}: {seen:?}");
+            }
+            assert_eq!(drawn.into_messages().filter(|message| matches!(message, Message::Download)).count(), 1);
+        }
+    }
+
     /// What a site asks, over the page it came to.
     const SITES: [(Screen, &str); 9] = [
         (Screen::Home, "home-site-login"),
@@ -4488,7 +4572,7 @@ mod tests {
     ];
 
     /// The screens drawn in the light theme too.
-    const LIGHT: [(Screen, &str); 11] = [
+    const LIGHT: [(Screen, &str); 13] = [
         (Screen::Locked, "locked"),
         (Screen::Home, "home"),
         (Screen::Home, "home-card"),
@@ -4500,6 +4584,8 @@ mod tests {
         (Screen::Settings, "settings-another"),
         (Screen::Setup, "setup-asides"),
         (Screen::Home, "home-site-login"),
+        (Screen::Home, "home-update"),
+        (Screen::Home, "home-full-update"),
     ];
 
     /// Draws each screen, headless, to `target/screens/<screen>-<renderer>.png`, for a person to look at.
@@ -4527,7 +4613,11 @@ mod tests {
             (Screen::Activity, "activity-arriving"),
             (Screen::Activity, "activity-stale"),
             (Screen::Activity, "activity-things"),
+            (Screen::Activity, "activity-private"),
             (Screen::Home, "home-things"),
+            (Screen::Home, "home-update"),
+            (Screen::Home, "home-full-update"),
+            (Screen::Items, "items-picture-update"),
             (Screen::Activity, "activity-unread"),
             (Screen::Receive, "receive"),
             (Screen::Send, "send"),
@@ -4579,7 +4669,7 @@ mod tests {
             .chain(items::tests::SCREENS)
             .chain(rules::tests::SCREENS)
         {
-            let app = posed(screen, name);
+            let app = pictured(screen, name);
             let settings = settings();
             let mut drawn = iced_test::Simulator::with_size(settings, (1280.0, 800.0), app.view());
             let snapshot = drawn.snapshot(&style::theme()).expect("a snapshot");
@@ -4592,7 +4682,7 @@ mod tests {
         // And some of them in the light theme.
         style::set(true);
         for (screen, name) in LIGHT {
-            let mut app = posed(screen, name);
+            let mut app = pictured(screen, name);
             app.look.dark = false;
             let mut drawn = iced_test::Simulator::with_size(settings(), (1040.0, 664.0), app.view());
             let snapshot = drawn.snapshot(&style::theme()).expect("a snapshot");

@@ -1031,6 +1031,7 @@ pub mod tests {
             token: token.map(|(amount, name)| (amount.to_owned(), name.to_owned())),
             issuer: "tnlz1".to_owned(),
             price: 0,
+            private: false,
         };
         let own = [(4, thing(Some(("1.50", "Oars")))), (7, thing(None))];
         let mut asking = typed(call(), &[], &[]);

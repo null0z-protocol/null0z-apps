@@ -19,6 +19,9 @@ activity.kind.call_refused: Refused by a contract
 activity.kind.mined: Mined a block
 activity.kind.moved: Moved within private
 activity.kind.received: Received
+activity.kind.rule_back: Took back from a private contract
+activity.kind.rule_called: Called a private contract
+activity.kind.rule_paid: Paid into a private contract
 activity.kind.sent: Sent
 activity.kind.sent_public: Sent publicly
 activity.kind.shielded: Moved to private
@@ -248,6 +251,7 @@ state.relays: Through relays
 state.unreachable: No connection
 state.up_to_date: Up to date
 unit.nlz: NLZ
+update.needed: Update needed
 wait.hours: {n} hours
 wait.minutes: {n} minutes
 waits.activity: See activity

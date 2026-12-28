@@ -47,7 +47,7 @@ mod tests {
         let named = |text: &&str| {
             text.starts_with(|c: char| c.is_ascii_lowercase())
                 && text.contains('.')
-                && !["rs", "txt", "log"].contains(&text.rsplit('.').next().unwrap_or_default())
+                && !["rs", "txt", "log", "exe"].contains(&text.rsplit('.').next().unwrap_or_default())
                 && text.split('.').all(|part| {
                     !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
                 })

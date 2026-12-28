@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds build/null0z.apk (with SHOTS=1, build/null0z-shots.apk) with the SDK's own tools: no Gradle, no library from anywhere. The wallet program is
-# the coin's `wallet`, built for aarch64-linux-android and given as the first argument (kept in lib/, not in git).
+# the coin's `wallet`, built for aarch64-linux-android and given as the first argument (kept in lib/, not in git); the one
+# that opens NFTs' pictures is what picture.sh left there.
 set -e
 cd "$(dirname "$0")"
 T=${ANDROID_TOOLS:?the folder of the tools}
@@ -8,6 +9,7 @@ SDK=$T/sdk; BT=$SDK/build-tools/36.0.0; JAR=$SDK/platforms/android-36/android.ja
 export JAVA_HOME=${JAVA_HOME:-$(ls -d $T/jdk/jdk-*)}; J=$JAVA_HOME/bin
 [ -n "$1" ] && { mkdir -p lib/arm64-v8a; cp "$1" lib/arm64-v8a/libwallet.so; }
 [ -f lib/arm64-v8a/libwallet.so ] || { echo "give the arm64 wallet program as the first argument"; exit 1; }
+[ -f lib/arm64-v8a/libpicture.so ] || { echo "build the program for pictures first: picture.sh"; exit 1; }
 rm -rf build; mkdir -p build/gen build/classes build/dex
 # A build whose screens can be pictured is an app of its own, so it is never installed over a wallet, and on the
 # phone it is told apart by its name and an orange icon: no one takes it for the wallet that keeps screens unpictured.
@@ -27,7 +29,7 @@ printf 'package org.null0z.wallet;\n\nfinal class Built {\n    static final bool
 "$J/java" -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 28 --lib "$JAR" --output build/dex $(find build/classes -name '*.class')
 # One date in the package, so that the same source packs the same bytes at any time.
 cp build/base.apk build/unsigned.apk
-"$J/jar" --update --date=1980-01-01T00:00:02Z --file build/unsigned.apk $(ls lib/*/libwallet.so) -C build/dex classes.dex
+"$J/jar" --update --date=1980-01-01T00:00:02Z --file build/unsigned.apk $(ls lib/*/libwallet.so lib/*/libpicture.so) -C build/dex classes.dex
 "$BT/zipalign" -f -P 16 4 build/unsigned.apk build/aligned.apk
 # A key for test builds alone, made here once and never committed. A release is signed with the project's key.
 [ -f debug.keystore ] || "$J/keytool" -genkeypair -keystore debug.keystore -storepass android -keypass android \

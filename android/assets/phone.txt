@@ -29,6 +29,9 @@ items.offer.other: This offer is for another buyer.
 items.offer.unknown: The wallet cannot tell what this offer sells, so it cannot be bought here.
 items.offer.wrong: This is no whole offer of this network.
 items.offers: For sale in public
+items.picture.asked: Loading
+items.picture.load: Load from {site}
+items.picture.none: No picture
 items.price: Price
 items.private: Make private
 items.public: Make public

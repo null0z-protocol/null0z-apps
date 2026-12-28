@@ -3,12 +3,15 @@ package org.null0z.wallet;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Typeface;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
@@ -19,7 +22,8 @@ import org.json.JSONObject;
 
 /**
  * The tokens and NFTs of the wallet, private and public: their list, one of them, and what is done with it. Of what a
- * maker wrote only a token's name shows, and never without the issuer's address, since anyone can name a token NLZ.
+ * maker wrote a token's name shows, and in a card of its own what an NFT's card says beside its picture; never without
+ * the issuer's address, since anyone can name a token NLZ.
  */
 final class Items {
     /** How many of each kind are asked for at a time. */
@@ -103,9 +107,84 @@ final class Items {
         if (!under.isEmpty()) {
             said.addView(main.text(String.join(" \u00b7 ", under), 13, main.dim()), main.gap(3));
         }
-        row.addView(said);
+        Picture seen = main.pictures.get(item.optString("object"));
+        if (seen == null || seen.drawn == null) {
+            row.addView(said);
+        } else {
+            LinearLayout beside = new LinearLayout(main);
+            beside.setGravity(Gravity.CENTER_VERTICAL);
+            beside.setPadding(main.dp(16), 0, 0, 0);
+            beside.addView(drawn(seen, item), new LinearLayout.LayoutParams(main.dp(40), main.dp(40)));
+            beside.addView(said, new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(beside);
+        }
         row.setOnClickListener(v -> one(kind, item));
         return row;
+    }
+
+    private ImageView drawn(Picture seen, JSONObject item) {
+        ImageView drawn = new ImageView(main);
+        drawn.setImageBitmap(seen.drawn);
+        drawn.setContentDescription(name(item));
+        return drawn;
+    }
+
+    /**
+     * Puts the picture of an NFT into `into`, with what its card says under it, or the button that has it fetched,
+     * which names the site asked: that site learns that someone looks at it, so nothing is asked of it before.
+     */
+    private void picture(LinearLayout into, JSONObject item) {
+        into.removeAllViews();
+        Picture seen = main.pictures.get(item.optString("object"));
+        if (seen == Picture.ASKED) {
+            into.addView(main.note("items.picture.asked"));
+            return;
+        }
+        if (seen == null || seen == Picture.NOTHING) {
+            if (seen != null) {
+                into.addView(main.note("items.picture.none"));
+            }
+            TextView load = main.plain("items.picture.load", v -> fetch(into, item));
+            load.setText(main.said("items.picture.load", "site", site(item)));
+            into.addView(load, main.gap(seen == null ? 0 : 8));
+            return;
+        }
+        LinearLayout card = main.card();
+        if (seen.drawn != null) {
+            card.addView(drawn(seen, item), new LinearLayout.LayoutParams(-1, main.dp(260)));
+        }
+        TextView called = main.text(seen.says[0], 15, main.ink());
+        called.setTypeface(Typeface.DEFAULT_BOLD);
+        called.setSingleLine();
+        called.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(called, main.gap(seen.drawn == null ? 0 : 12));
+        for (int more = 1; more < seen.says.length; more++) {
+            if (!seen.says[more].isEmpty()) {
+                card.addView(main.text(seen.says[more], 13, main.dim()), main.gap(6));
+            }
+        }
+        into.addView(card);
+    }
+
+    private void fetch(LinearLayout into, JSONObject item) {
+        String data = item.optString("object");
+        main.pictures.put(data, Picture.ASKED);
+        picture(into, item);
+        String from = item.optJSONObject("nft").optString("from");
+        Picture.look(main, data, from, Math.min(main.dp(300), 1024), seen -> {
+            // The wallet may have been locked meanwhile, and then nothing is kept of what was looked at.
+            if (main.pictures.get(data) == Picture.ASKED) {
+                main.pictures.put(data, seen);
+                picture(into, item);
+            }
+        });
+    }
+
+    /** The site an NFT's files are at, or nothing. */
+    private static String site(JSONObject item) {
+        JSONObject nft = item.optJSONObject("nft");
+        String[] from = nft == null ? new String[0] : nft.optString("from").split("/");
+        return from.length < 3 ? "" : from[2];
     }
 
     /** Whether the wallet knows what `item` is: a note's thing may have to be read first. */
@@ -141,6 +220,13 @@ final class Items {
         main.page.addView(title);
         main.page.addView(what(item, "items".equals(kind) ? "balance.public" : "private".equals(kind)
             ? "balance.private" : "items.offers"), main.gap(16));
+        // Under whose it is: no words of the maker's, however long, push that off the page.
+        if (!site(item).isEmpty()) {
+            LinearLayout picture = new LinearLayout(main);
+            picture.setOrientation(LinearLayout.VERTICAL);
+            main.page.addView(picture, main.gap(16));
+            picture(picture, item);
+        }
         main.error = main.text("", 14, main.warn());
         main.page.addView(main.error, main.gap(8));
         if (item.optBoolean("waits") || !known(item)) {

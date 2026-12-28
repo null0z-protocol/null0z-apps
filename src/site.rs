@@ -254,18 +254,23 @@ fn roots() -> rustls::RootCertStore {
     roots
 }
 
-/// Posts `answer` to `to`, an `https://` address, or without one asks for what is there: the site's reply. The
-/// certificate is checked against the site's name; no redirect is followed and no cookie kept. Nothing after the
-/// reply's status is read, unless it is to be read `whole`.
-fn post(to: &str, answer: Option<&str>, whole: bool) -> Option<(u16, String)> {
-    let (host, path) = to.strip_prefix("https://")?.split_once('/')?;
+/// A connection to the site named `host`, yet to be made, in which its certificate is checked against that name.
+pub fn secured(host: &str) -> Option<rustls::ClientConnection> {
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .ok()?
         .with_root_certificates(roots())
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from(host.to_owned()).ok()?;
-    let mut tls = rustls::ClientConnection::new(Arc::new(config), name).ok()?;
+    rustls::ClientConnection::new(Arc::new(config), name).ok()
+}
+
+/// Posts `answer` to `to`, an `https://` address, or without one asks for what is there: the site's reply. The
+/// certificate is checked against the site's name; no redirect is followed and no cookie kept. Nothing after the
+/// reply's status is read, unless it is to be read `whole`.
+fn post(to: &str, answer: Option<&str>, whole: bool) -> Option<(u16, String)> {
+    let (host, path) = to.strip_prefix("https://")?.split_once('/')?;
+    let mut tls = secured(host)?;
     let mut tcp = place(host)?;
     tcp.set_read_timeout(Some(WAIT)).ok()?;
     tcp.set_write_timeout(Some(WAIT)).ok()?;
