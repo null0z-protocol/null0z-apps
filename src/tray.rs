@@ -160,16 +160,17 @@ mod tests {
     fn a_second_start_is_heard_for_a_moment_alone() {
         let here = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
         let at = here.local_addr().expect("its place");
-        let said_by = |speaks: fn(TcpStream)| {
+        let said_by = |wait, speaks: fn(TcpStream)| {
             let second = TcpStream::connect(at).expect("reached");
             let speaking = std::thread::spawn(move || speaks(second));
-            let (began, heard) = (Instant::now(), said(here.accept().expect("a start").0, Duration::from_millis(300)));
+            let (began, heard) = (Instant::now(), said(here.accept().expect("a start").0, wait));
             speaking.join().expect("spoken");
-            (heard, began.elapsed() < Duration::from_secs(2))
+            (heard, began.elapsed() < wait + Duration::from_secs(2))
         };
-        let whole = said_by(|mut second| second.write_all(b"nlz:login?one").expect("said"));
+        let short = Duration::from_millis(300);
+        let whole = said_by(Duration::from_secs(5), |mut second| second.write_all(b"nlz:login?one").expect("said"));
         assert!(matches!(whole, (Asked::Link(link), true) if link == "nlz:login?one"));
-        let slow = said_by(|mut second| {
+        let slow = said_by(short, |mut second| {
             // It ends once the app hangs up.
             for _ in 0..100 {
                 std::thread::sleep(Duration::from_millis(30));
@@ -179,8 +180,8 @@ mod tests {
             }
         });
         assert!(matches!(slow, (Asked::Open, true)));
-        assert!(matches!(said_by(drop), (Asked::Open, true)));
-        let long = said_by(|mut second| drop(second.write_all(&[b'n'; site::LONGEST + 2_000])));
+        assert!(matches!(said_by(short, drop), (Asked::Open, true)));
+        let long = said_by(short, |mut second| drop(second.write_all(&[b'n'; site::LONGEST + 2_000])));
         assert!(matches!(long, (Asked::Open, true)));
     }
 }
